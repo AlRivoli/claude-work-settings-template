@@ -13,7 +13,9 @@ import path from 'node:path';
 import { ConfigError, ROOT, allowedPrograms, canonical, committedFiles, failedSteps, fence, globMatch, loadConfig, protectionRules, readHookInput, runProgram, sanitize } from './lib.mjs';
 import { workingTreeFindings, formatFinding } from './weakening.mjs';
 
-const CHECK_TIMEOUT_MS = 15 * 60_000;
+// Below the 900 s hook timeout in settings.json: a check that runs out of time is reported RED by this hook
+// instead of being killed by Claude Code without a word.
+const CHECK_TIMEOUT_MS = 13 * 60_000;
 const NOT_YOURS = 'Non annullare modifiche che non hai fatto tu: fermati e chiedi all\'umano.';
 // Written on purpose by the audit script, through Bash: not a sign of tampering.
 const STATUS_FILE = '.claude/harness-status.json';
