@@ -91,7 +91,8 @@ I dettagli, e le variabili d'ambiente che spengono queste funzioni, sono in
 
 Un rilascio è un tag. Per passare a uno nuovo, leggi le sue note e [THIRD-PARTY.md](THIRD-PARTY.md)
 (uno `sha` cambiato vuol dire codice di terzi nuovo), poi registra di nuovo il marketplace al
-nuovo tag e aggiorna i plugin che usi:
+nuovo tag e aggiorna i plugin che usi. Non ancora verificato: se rimuovere il marketplace
+disinstalla anche i suoi plugin; se lo fa, installali di nuovo dopo l'`add`.
 
 ```sh
 claude plugin marketplace remove work-settings
@@ -118,8 +119,10 @@ Risolvi i conflitti a favore delle tue personalizzazioni, prova, poi unisci il r
 
 ## Catena di fornitura
 
-- I plugin di terzi sono fissati con lo `sha` completo del commit, e ogni `sha` è stato
-  verificato prima di entrare. `claude plugin marketplace update` non sposta uno `sha` fissato:
+- I plugin di terzi di questo marketplace sono fissati con lo `sha` completo del commit, e ogni
+  `sha` è stato verificato prima di entrare. L'unica eccezione è `frontend-design` del
+  marketplace ufficiale, che i modelli di progetto di `frontend-vue` e `nuxt` abilitano senza
+  fissarlo (vedi [THIRD-PARTY.md](THIRD-PARTY.md)). `claude plugin marketplace update` non sposta uno `sha` fissato:
   un nuovo commit chiede un nuovo vetting e un nuovo rilascio del template.
 - Questo template si aggiunge per tag (`#v0.1.0`). Un tag può essere spostato dal proprietario
   del repo, quindi ti fidi che non lo faccia. Se non vuoi, fai un fork e aggiungi quello, oppure

@@ -89,7 +89,8 @@ This template sets none of them for you.
 
 A release is a tag. To move to a new one, read its notes and [THIRD-PARTY.md](THIRD-PARTY.md)
 (a changed `sha` means new third-party code), then register the marketplace again at the new
-tag and update the plugins you use:
+tag and update the plugins you use. Not yet verified: whether removing the marketplace also
+uninstalls its plugins; if it does, install them again after the `add`.
 
 ```sh
 claude plugin marketplace remove work-settings
@@ -116,8 +117,10 @@ Resolve conflicts in favour of your own customisations, test, then merge the bra
 
 ## Supply chain
 
-- Third-party plugins are pinned by full commit `sha`, and each `sha` was vetted before it was
-  added. `claude plugin marketplace update` does not move a pinned `sha`: a new commit needs a
+- Third-party plugins in this marketplace are pinned by full commit `sha`, and each `sha` was
+  vetted before it was added. The one exception is `frontend-design` from the official
+  marketplace, which the `frontend-vue` and `nuxt` project templates enable unpinned (see
+  [THIRD-PARTY.md](THIRD-PARTY.md)). `claude plugin marketplace update` does not move a pinned `sha`: a new commit needs a
   new vetting and a new release of this template.
 - This template is added by tag (`#v0.1.0`). A tag can be moved by the repository owner, so you
   trust the owner not to. If you don't want to, fork it and add your fork, or pin a commit you

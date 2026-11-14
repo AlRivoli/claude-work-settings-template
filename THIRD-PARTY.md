@@ -28,5 +28,12 @@ Install one mode or the other, never both: the skills would be loaded twice.
 | `impeccable` | UI audit, critique and polish method | [pbakaus/impeccable](https://github.com/pbakaus/impeccable) | Apache-2.0 (see its `NOTICE.md`) | `919dbeba520df760a157fe635be62faae88d58da` | reduced: path `plugin/skills/impeccable` · full: `impeccable-completo`, path `plugin` | **Optional, read this first.** Its launcher downloads and runs a binary from the project's releases that the `sha` does not cover, and telemetry is on by default. Reduced: use it only with an engine you built yourself (`IMPECCABLE_BIN`) and `IMPECCABLE_NO_TELEMETRY=1`. Full: verdict **DO NOT INSTALL** at vetting, kept as an opt-in entry by the owner's decision. Its hooks run that binary at every session and every Edit. |
 | `design-taste-frontend` | Opinionated frontend design direction ("anti-slop") | [Leonxlnx/taste-skill](https://github.com/Leonxlnx/taste-skill) | MIT | `d237dd399d57524945c0c81327da5da19f7a468d` | reduced: path `skills/taste-skill` · full: `design-taste-frontend-completo` (14 skills) | Suggests `npx` and `npm install` without a pinned version. The sites it generates load images from external hosts. |
 
+## Not pinned by this template
+
+The `frontend-vue` and `nuxt` project templates (`templates/settings.json`) also enable
+`frontend-design@claude-plugins-official`, from Anthropic's official marketplace. It is not pinned
+or vetted by this template: it follows that marketplace's updates. Remove the line if you don't
+want it.
+
 The environment variables above are suggestions: this template sets none of them. Whether to set
 them is your choice.
