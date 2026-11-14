@@ -1,0 +1,8 @@
+{
+  "name": "frontend-vue",
+  "version": "0.4.0",
+  "description": "Convenzioni e skill per progetti frontend Vue 3: vue-component per i componenti e il coordinatore design-director, che smista verso le skill grafiche installate (design-taste-frontend e impeccable sono voci facoltative del marketplace).",
+  "author": {
+    "name": "AlRivoli"
+  }
+}
