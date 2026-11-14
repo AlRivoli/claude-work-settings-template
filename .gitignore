@@ -1,0 +1,16 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Node (if a plugin ever gets one)
+node_modules/
+*.log
+
+# Claude Code runtime / local
+.claude/cache/
+.claude/settings.local.json
+
+# Code graph (graphify skill): derived data with absolute paths, never committed
+graphify-out/
