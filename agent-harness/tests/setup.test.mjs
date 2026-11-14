@@ -58,6 +58,20 @@ test('setup: every layer is one staged change; a second run changes nothing', (t
   assert.match(fs.readFileSync(path.join(repo, 'AGENTS.md'), 'utf8'), /## Quando sbagli[\s\S]*\/agent-harness:learn/);
 });
 
+test('setup: runs right after an audit; the audit outputs stay out of the layer commit', (t) => {
+  const repo = project(t, NODE_REPO);
+  write(repo, 'AI-READINESS.md', '# AI-READINESS\n');
+  write(repo, '.claude/harness-status.json', '{}\n');
+  const r = apply(repo, 1);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(commit(repo, 1).status, 0);
+  const committed = git(repo, 'show', '--name-only', '--format=', 'HEAD').stdout.trim().split('\n');
+  assert.deepEqual(committed.sort(), ['AGENTS.md', 'CLAUDE.md']);
+  const pending = git(repo, 'status', '--porcelain', '--untracked-files=all').stdout;
+  assert.match(pending, /AI-READINESS\.md/);
+  assert.match(pending, /harness-status\.json/);
+});
+
 test('setup: refuses main, a dirty tree and a layer without its prerequisites', (t) => {
   const onMain = project(t, NODE_REPO, 'main');
   const main = apply(onMain, 1);

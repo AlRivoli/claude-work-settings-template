@@ -330,6 +330,8 @@ function git(repo, args) {
   return spawnSync(program.command, ['-c', 'core.quotepath=off', ...args], { cwd: repo, encoding: 'utf8', shell: false, timeout: 60_000, windowsHide: true });
 }
 
+const AUDIT_OUTPUTS = ['AI-READINESS.md', '.claude/harness-status.json'];
+
 function preconditions(repo) {
   const top = git(repo, ['rev-parse', '--show-toplevel']);
   if (top.status !== 0) throw new Refusal('Non è un repo git.');
@@ -339,7 +341,9 @@ function preconditions(repo) {
   if (['main', 'master'].includes(branch)) throw new Refusal(`Sei su ${branch}: setup non lavora sul ramo principale. Crea il ramo con: git switch -c harness/setup`);
   const status = git(repo, ['status', '--porcelain=v1', '--untracked-files=all']);
   if (status.status !== 0) throw new Refusal('git status non risponde.');
-  if (status.stdout.trim() !== '') throw new Refusal("L'albero di lavoro non è pulito: committa o metti da parte le modifiche, così ogni strato resta un commit suo.");
+  // The audit's two outputs may wait uncommitted: a layer commits only what this script stages.
+  const dirty = status.stdout.split('\n').filter((line) => line.trim() !== '' && !AUDIT_OUTPUTS.includes(line.slice(3)));
+  if (dirty.length > 0) throw new Refusal("L'albero di lavoro non è pulito: committa o metti da parte le modifiche, così ogni strato resta un commit suo.");
 }
 
 /** Writes a file inside the repo, never through a link. */
