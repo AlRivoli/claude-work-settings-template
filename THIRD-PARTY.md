@@ -1,6 +1,8 @@
 # Third-party plugins
 
-**Nothing third-party is redistributed in this repository.** The entries below are references in
+**No third-party plugin is redistributed in this repository.** The only third-party text shipped
+here is the question list of the AINE checklist, used by `agent-harness` (see
+[Redistributed text](#redistributed-text) at the end). The entries below are references in
 `.claude-plugin/marketplace.json`: when you install one, Claude Code downloads it from the
 upstream repository at the pinned commit. The code you get is the authors' own, under their
 licence.
@@ -37,3 +39,37 @@ want it.
 
 The environment variables above are suggestions: this template sets none of them. Whether to set
 them is your choice.
+
+## Redistributed text
+
+### AINE readiness checklist
+
+`agent-harness/skills/audit/references/checklist.md` contains the 46 questions and their
+priorities from the `aine-readiness-analyzer` checklist of
+[alfonsograziano/skills](https://github.com/alfonsograziano/skills), at commit
+`5acc96696e415e0bd6a2682b7fa76874b009d2af`. The questions are copied as they are; the "Come"
+lines, the layer mapping and the extensions E1–E7 are `agent-harness`'s own.
+
+```text
+MIT License
+
+Copyright (c) 2026 Alfonso Graziano
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
