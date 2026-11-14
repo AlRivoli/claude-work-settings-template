@@ -51,6 +51,8 @@ test('weakening: a lowered coverage threshold is found, a raised one is not', ()
 test('weakening: ordinary code, harness files and a removed SQL comment are not findings', () => {
   assert.deepEqual(reasons(diff('src/a.ts', ['+const skip = items.filter(Boolean);', '+export function only(x) { return x; }'])), []);
   assert.deepEqual(reasons(diff('.claude/hooks/weakening.mjs', [`+// ${'it'}.only( is a marker`])), []);
+  assert.deepEqual(reasons(diff('AI-READINESS.md', [`+  - Prova: src/a.test.ts usa ${'it'}.only e # ${'noqa'}`])), [], 'prose may quote a marker');
+  assert.deepEqual(reasons(diff('docs/harness-log.md', [`+- 2026-01-01 · continue-on-error: ${'true'} nella CI`])), []);
   const sql = 'diff --git a/db/a.sql b/db/a.sql\n--- a/db/a.sql\n+++ b/db/a.sql\n@@ -1,1 +1,0 @@\n--- old comment\n';
   assert.deepEqual(reasons(sql), []);
 });

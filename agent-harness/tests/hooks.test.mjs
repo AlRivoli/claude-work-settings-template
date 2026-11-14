@@ -255,6 +255,12 @@ test('stop: an added skip marker blocks even with a green check', (t) => {
   assert.match(r.stderr, /non annullare modifiche che non hai fatto tu/);
 });
 
+test('stop: an audit report that quotes a marker does not block', (t) => {
+  const repo = makeRepo(t);
+  write(repo, 'AI-READINESS.md', `- [ ] 20. Test veri\n  - Prova: src/a.test.ts usa ${'it'}.only\n`);
+  assert.ok(silent(stop(repo)));
+});
+
 test('stop: a protected file that differs from HEAD blocks; the audit status and new migrations do not', (t) => {
   const repo = makeRepo(t, { files: { 'db/migrations/0001.sql': 'a\n', '.claude/harness-status.json': '{}\n' } });
   write(repo, '.claude/harness-status.json', '{"x":1}\n');

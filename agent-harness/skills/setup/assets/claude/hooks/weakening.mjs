@@ -13,8 +13,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROOT, canonical, globMatch, runProgram, sanitize } from './lib.mjs';
 
-// Harness files name the very markers they look for: they are never scanned.
-export const HARNESS_OWNED = ['.claude/hooks/**', '.claude/agents/adversarial-reviewer.md', '.claude/commands/adversarial-review.md', '.githooks/**'];
+// Harness files name the very markers they look for, and prose (an audit report, the harness log) may quote them:
+// neither is scanned.
+export const HARNESS_OWNED = ['.claude/hooks/**', '.claude/agents/adversarial-reviewer.md', '.claude/commands/adversarial-review.md', '.githooks/**',
+  '**/*.{md,mdx,markdown,txt,rst,adoc}'];
 
 const ADDED = [
   {
