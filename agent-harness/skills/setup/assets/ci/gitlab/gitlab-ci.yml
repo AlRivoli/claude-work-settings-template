@@ -1,0 +1,27 @@
+# agent-harness S9: the single check before every merge, and the weakening gate against the target branch.
+# Images are pinned by digest and updated by hand: keep the "pinned:" date next to each pin, verify warns after
+# 90 days. No secrets in these jobs. Protected file: only a human changes it.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+variables:
+  GIT_DEPTH: "0"
+
+check:
+  # {{IMAGE_NOTE}}
+  image: {{IMAGE}}
+  timeout: 30m
+  script:
+{{INSTALL}}
+    - {{CHECK}}
+
+weakening:
+  # node 22 on Debian bookworm, with git · pinned: 2026-11-14
+  image: node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - node .claude/hooks/weakening.mjs --base FETCH_HEAD

@@ -1,0 +1,57 @@
+---
+name: setup
+description: Applica a un repo fidato gli strati S1-S11 di agent-harness (AGENTS.md, configurazione unica, check unico, file protetti, check sul file e allo Stop, segreti negati, pre-commit, CI, revisore avversariale, registro degli errori), un commit per strato su un ramo dedicato. Si avvia solo a mano con /agent-harness:setup [N...].
+disable-model-invocation: true
+argument-hint: "[numeri degli strati, es. 1 2 3; vuoto = propone quelli mancanti]"
+---
+
+# Setup di agent-harness
+
+`setup` crea gli strati; non corregge i FAIL del progetto. Gli strati sono descritti in [references/layers.md](references/layers.md): aprilo quando devi spiegarli o sceglierli.
+
+## Regole
+
+- Solo su un repo fidato: gli hook lanceranno i suoi strumenti. Chiedi conferma prima di tutto.
+- Mai su `main` o `master`, mai con l'albero sporco. Se ci sei, fermati e proponi `git switch -c harness/setup`. Lo esegui solo dopo un sì.
+- Un commit Conventional per strato. Niente push, niente PR.
+- Non cambi `core.hooksPath` né `~/.claude`: quei passi li fa l'umano.
+- I file li scrive solo lo script. Dallo strato S4 in poi l'hook nega al tool Write i file protetti: non provare ad aggirarlo.
+
+## Procedura
+
+1. **Scegli gli strati.**
+   - Con argomenti, usa quelli.
+   - Senza argomenti, leggi `strati_mancanti` in `.claude/harness-status.json`. Se manca, proponi prima `/agent-harness:audit` oppure tutti gli strati.
+   - Mostra all'umano, per ogni strato proposto, una riga presa da `references/layers.md` e chiedi quali applicare.
+   - L'ordine conta: S1, S2 e S3 vengono prima di S4–S6, S8 e S9. Lo script rifiuta uno strato senza i suoi prerequisiti.
+2. **Applica uno strato alla volta** dalla radice del repo:
+
+   ```bash
+   node "<cartella della skill>/scripts/apply-layer.mjs" <N> [--profile node-ts|python|mixed] [--ci github|gitlab|github,gitlab|none]
+   ```
+
+   La cartella della skill è la «Base directory» che Claude Code indica all'avvio della skill. `--profile` e `--ci` servono solo allo strato 2, se il rilevamento sbaglia.
+
+   Lo script stampa:
+   - `+` per un file creato;
+   - `~` per uno aggiornato;
+   - `=` per uno già a posto;
+   - `!` per una nota;
+   - alla fine il messaggio di commit, oppure «nessuna modifica».
+3. **Completa, dove serve, prima del commit:**
+
+   | Strato | Cosa fare |
+   | --- | --- |
+   | S1 | Compila i `{{…}}` di `AGENTS.md` con fatti del repo: l'ordine di lettura con file che esistono, i comandi presi dal manifest, la tabella delle cartelle da `git ls-files`, dove lasciare le proposte. Resta sotto le 150 righe. Poi `git add AGENTS.md`. |
+   | S2 | Mostra `.claude/harness.json` all'umano: profili, CI, check sul file, file protetti. Se vuole cambiarlo, lo cambia lui. |
+   | S3 | Mostra i passi generati e le note `!`. Con il repo fidato, lancia il check una volta e riporta l'esito: se è rosso, dillo, ma non correggere il progetto. |
+   | S9 | Mostra la riga d'installazione delle dipendenze e le note. |
+
+4. **Committa** con il messaggio stampato: `git commit -m "<messaggio>"`. Se lo script dice «nessuna modifica», non c'è niente da committare.
+5. **Alla fine** riporta:
+   - i commit creati;
+   - gli strati saltati e il perché;
+   - i passi che restano all'umano:
+     - S8: `git config core.hooksPath .githooks`;
+     - S4–S7: gli hook valgono dalla prossima sessione o dopo averli rivisti in `/hooks`;
+     - controllare tutto con `/agent-harness:verify`.

@@ -1,0 +1,21 @@
+{
+  "$comment": "agent-harness, profilo Node/TypeScript. Setup tiene solo i fileChecks degli strumenti che il repo dichiara. File protetto: lo cambia solo un umano.",
+  "version": 1,
+  "profiles": ["node-ts"],
+  "ci": [],
+  "check": { "argv": ["node", "scripts/check.mjs"], "file": "scripts/check.mjs" },
+  "fileChecks": [
+    { "name": "format", "extensions": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".json", ".css", ".scss"], "fix": ["prettier", "--write", "{file}"] },
+    { "name": "lint", "extensions": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue"], "fix": ["eslint", "--fix", "{file}"], "check": ["eslint", "{file}"] },
+    { "name": "biome", "extensions": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json", ".css"], "fix": ["biome", "check", "--write", "{file}"], "check": ["biome", "check", "{file}"] }
+  ],
+  "protected": [
+    { "glob": "**/{package-lock.json,npm-shrinkwrap.json,pnpm-lock.yaml,yarn.lock,bun.lock,bun.lockb}", "reason": "Non modificare il lockfile a mano: usa il gestore del repo (npm install <pkg>, pnpm add <pkg>) e lascia che lo aggiorni lui." },
+    { "glob": "**/{eslint.config.*,.eslintrc,.eslintrc.*,biome.json,biome.jsonc,.prettierrc,.prettierrc.*,prettier.config.*,.prettierignore,.eslintignore}", "reason": "Configura un check dell'harness, e una copia in una sottocartella scavalca quella della radice. Non crearlo e non cambiarlo per far passare un controllo: se una regola ti sembra sbagliata, fermati e spiega il motivo all'umano." },
+    { "glob": "**/{tsconfig.json,tsconfig.*.json,jsconfig.json}", "reason": "Configura il controllo dei tipi. Non allentarlo per far passare il check: correggi i tipi, o fermati e spiega il motivo all'umano." },
+    { "glob": "**/{vitest.config.*,vitest.workspace.*,jest.config.*,playwright.config.*,knip.json,knip.jsonc,knip.config.*,.dependency-cruiser.*}", "reason": "Configura test, codice morto o architettura. Non cambiarlo per far passare un controllo: correggi il codice, o fermati e spiega il motivo all'umano." },
+    { "glob": "**/{migrations,drizzle,prisma/migrations}/**", "onlyIfCommitted": true, "reason": "Questa migration è già committata e può essere già girata su un database. Non modificarla: cambia lo schema e genera una migration nuova con lo strumento del repo." }
+  ],
+  "stop": { "maxAttempts": 3, "allowUnattendedSkip": false },
+  "output": { "maxLines": 40, "maxBytes": 4096 }
+}

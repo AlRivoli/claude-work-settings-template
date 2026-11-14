@@ -1,0 +1,434 @@
+#!/usr/bin/env node
+// Applies one agent-harness layer (S1-S11) to a repo and stages it, so that every layer is one commit.
+// Run by /agent-harness:setup through Bash: once S4 is in place, the Write tool cannot touch protected files.
+//
+//   node apply-layer.mjs <1-11> [--repo <dir>] [--profile node-ts|python|mixed] [--ci github,gitlab|none] [--dry-run]
+//
+// Refuses on main/master and on a dirty tree. Harness-owned files (hooks, reviewer) are brought to the plugin's
+// version; files the repo adapts (AGENTS.md, harness.json, check, CI) are created only when missing.
+// Prints what it did and the commit message, or "nessuna modifica" when the layer is already in place.
+// Exit 0 done or nothing to do, 1 refused. Time O(files of the layer).
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveProgram, validateConfig } from '../assets/claude/hooks/lib.mjs';
+
+const ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
+const asset = (rel) => fs.readFileSync(path.join(ASSETS, rel), 'utf8').replace(/\r\n/g, '\n');
+
+class Refusal extends Error {}
+
+export const LAYERS = {
+  1: { title: 'AGENTS.md: come leggere il repo e limiti di autonomia', commit: 'docs(harness): add AGENTS.md with reading order and autonomy limits (S1)' },
+  2: { title: 'configurazione unica .claude/harness.json', commit: 'chore(harness): add the single harness configuration (S2)' },
+  3: { title: 'check unico', commit: 'build(harness): add the single check (S3)' },
+  4: { title: 'file protetti (PreToolUse)', commit: 'feat(harness): deny writes to protected files (S4)' },
+  5: { title: 'check sul file (PostToolUse)', commit: 'feat(harness): check each edited file (S5)' },
+  6: { title: 'check allo Stop', commit: 'feat(harness): keep the turn open while the check is red (S6)' },
+  7: { title: 'segreti negati', commit: 'feat(harness): deny reading and writing secrets (S7)' },
+  8: { title: 'pre-commit', commit: 'feat(harness): add the pre-commit hook (S8)' },
+  9: { title: 'CI', commit: 'ci(harness): run the single check before merge (S9)' },
+  10: { title: 'revisore avversariale', commit: 'feat(harness): add the adversarial reviewer (S10)' },
+  11: { title: 'ciclo di apprendimento', commit: 'docs(harness): add the harness log (S11)' },
+};
+
+// ----------------------------------------------------------------------------------------------- settings (S4-S7)
+
+const hookCommand = (script, timeout) => ({ type: 'command', command: `node "$CLAUDE_PROJECT_DIR/.claude/hooks/${script}"`, timeout });
+const WRITE_MATCHER = 'Edit|Write|MultiEdit|NotebookEdit';
+
+// .env variants that hold secrets, named one by one: a `.env.*` deny would also hide .env.example, because in
+// Claude Code a deny beats any allow. guard.mjs denies the variants not listed here to the read tools.
+export const ENV_SECRET_NAMES = ['.env', '.env.local', '.env.*.local', '.env.keys', '.env.me', '.env.vault', '.env.dev', '.env.development',
+  '.env.test', '.env.ci', '.env.e2e', '.env.qa', '.env.uat', '.env.stage', '.env.staging', '.env.preprod', '.env.prod', '.env.production', '.envrc'];
+export const KEY_NAMES = ['*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'];
+export const denyRules = () =>
+  ['Read', 'Edit'].flatMap((tool) => ['./', '**/'].flatMap((prefix) => [...ENV_SECRET_NAMES, ...KEY_NAMES].map((name) => `${tool}(${prefix}${name})`)));
+
+export const SETTINGS_FRAGMENTS = {
+  4: { hooks: { PreToolUse: [{ matcher: WRITE_MATCHER, hooks: [hookCommand('guard.mjs', 10)] }] } },
+  5: { hooks: { PostToolUse: [{ matcher: WRITE_MATCHER, hooks: [hookCommand('file-check.mjs', 120)] }] } },
+  6: { hooks: { Stop: [{ hooks: [hookCommand('stop-check.mjs', 900)] }] } },
+  7: { hooks: { PreToolUse: [{ matcher: 'Read|Grep|Glob', hooks: [hookCommand('guard.mjs', 10)] }] }, deny: true },
+};
+
+/** Adds a layer's hooks and deny rules to an existing settings object; keeps everything else as it is. */
+export function mergeSettings(settings, fragment) {
+  const out = structuredClone(settings);
+  for (const [event, entries] of Object.entries(fragment.hooks)) {
+    out.hooks ??= {};
+    out.hooks[event] ??= [];
+    for (const entry of entries) {
+      const present = out.hooks[event].some((e) => (e.matcher ?? '') === (entry.matcher ?? '') && e.hooks?.some((h) => h.command === entry.hooks[0].command));
+      if (!present) out.hooks[event].push(entry);
+    }
+  }
+  if (fragment.deny) {
+    out.permissions ??= {};
+    out.permissions.deny ??= [];
+    for (const rule of denyRules()) if (!out.permissions.deny.includes(rule)) out.permissions.deny.push(rule);
+  }
+  return out;
+}
+
+// ----------------------------------------------------------------------------------------------- repo facts
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+  } catch {
+    return null;
+  }
+}
+
+function repoFacts(repo) {
+  const has = (rel) => fs.existsSync(path.join(repo, rel));
+  const pkg = readJson(path.join(repo, 'package.json'));
+  const nodeDeps = new Set(Object.keys({ ...pkg?.dependencies, ...pkg?.devDependencies }));
+  const pyText = ['pyproject.toml', 'setup.cfg', 'Pipfile', ...fs.readdirSync(repo).filter((f) => /^requirements.*\.txt$/i.test(f))]
+    .filter(has)
+    .map((f) => fs.readFileSync(path.join(repo, f), 'utf8').toLowerCase())
+    .join('\n');
+  const pyDep = (name) => new RegExp(`(^|[^a-z0-9_-])${name}([^a-z0-9_-]|$)`, 'm').test(pyText);
+  return { has, pkg, nodeDep: (name) => nodeDeps.has(name), pyDep, isNode: Boolean(pkg), isPython: pyText !== '' || has('setup.py') };
+}
+
+function chooseProfiles(facts, option) {
+  if (option === 'mixed') return ['node-ts', 'python'];
+  if (option === 'node-ts' || option === 'python') return [option];
+  if (option) throw new Refusal('--profile vale node-ts, python o mixed.');
+  const found = [facts.isNode && 'node-ts', facts.isPython && 'python'].filter(Boolean);
+  if (found.length === 0) throw new Refusal('Non trovo né package.json né file di progetto Python: indica --profile node-ts|python|mixed.');
+  return found;
+}
+
+function chooseCi(facts, option) {
+  if (option === 'none') return [];
+  if (option) {
+    const list = option.split(',');
+    if (!list.every((c) => c === 'github' || c === 'gitlab') || new Set(list).size !== list.length) throw new Refusal('--ci vale github, gitlab, github,gitlab o none.');
+    return list;
+  }
+  return [facts.has('.github') && 'github', facts.has('.gitlab-ci.yml') && 'gitlab'].filter(Boolean);
+}
+
+// Which fileChecks survive: only those whose program the repo declares.
+const NODE_TOOL_PACKAGE = { prettier: 'prettier', eslint: 'eslint', biome: '@biomejs/biome' };
+
+export function buildConfig(facts, profiles, ci) {
+  const parts = profiles.map((p) => JSON.parse(asset(`claude/harness.${p}.json`)));
+  const declared = (argv0, profile) => (profile === 'node-ts' ? facts.nodeDep(NODE_TOOL_PACKAGE[argv0] ?? argv0) : facts.pyDep(argv0));
+  const config = {
+    version: 1,
+    profiles,
+    ci,
+    check: parts[0].check, // a mixed repo runs scripts/check.mjs, with the Python steps in it
+    fileChecks: parts.flatMap((part, i) => part.fileChecks.filter((c) => declared((c.check ?? c.fix)[0], profiles[i]))),
+    protected: parts.flatMap((part) => part.protected),
+    stop: parts[0].stop,
+    output: parts[0].output,
+  };
+  validateConfig(config);
+  return config;
+}
+
+/** The steps of the single check, from the tools the repo declares; `notes` lists what is missing. */
+export function buildSteps(facts, profiles) {
+  const steps = [];
+  const notes = [];
+  if (profiles.includes('node-ts')) {
+    if (facts.nodeDep('@biomejs/biome')) steps.push({ name: 'biome', argv: ['biome', 'ci', '.'] });
+    if (facts.nodeDep('prettier')) steps.push({ name: 'format', argv: ['prettier', '--check', '.'] });
+    if (facts.nodeDep('eslint')) steps.push({ name: 'lint', argv: ['eslint', '.'] });
+    if (!facts.nodeDep('@biomejs/biome') && !facts.nodeDep('eslint')) notes.push('nessun linter (eslint o biome) tra le dipendenze');
+    if (facts.nodeDep('typescript') && facts.has('tsconfig.json')) steps.push({ name: 'types', argv: ['tsc', '--noEmit'] });
+    else if (facts.nodeDep('typescript')) notes.push('typescript senza tsconfig.json alla radice: passo dei tipi da aggiungere a mano');
+    if (facts.nodeDep('vitest')) steps.push({ name: 'test', argv: ['vitest', 'run'] });
+    else if (facts.nodeDep('jest')) steps.push({ name: 'test', argv: ['jest'] });
+    else if (/\bnode\s+--test\b/.test(facts.pkg?.scripts?.test ?? '')) steps.push({ name: 'test', argv: ['node', '--test'] });
+    else notes.push('nessun test runner riconosciuto (vitest, jest, node --test)');
+    if (facts.nodeDep('knip')) steps.push({ name: 'dead-code', argv: ['knip'] });
+    else notes.push('nessuno strumento per il codice morto (knip)');
+  }
+  if (profiles.includes('python')) {
+    const py = [];
+    if (facts.pyDep('ruff')) py.push(['lint', ['ruff', 'check', '.']], ['format', ['ruff', 'format', '--check', '.']]);
+    else notes.push('ruff non è tra le dipendenze: niente lint né format');
+    if (facts.pyDep('pyright')) py.push(['types', ['pyright']]);
+    else if (facts.pyDep('mypy')) py.push(['types', ['mypy', '.', '--exclude', '(^|/)\\.?venv/']]);
+    else notes.push('nessun controllo dei tipi (pyright o mypy)');
+    py.push(facts.pyDep('pytest') ? ['test', ['pytest', '-q']] : ['test', ['unittest', 'discover', '-q']]);
+    if (facts.pyDep('vulture')) py.push(['dead-code', ['vulture', '.', '--exclude', '.venv,venv,node_modules']]);
+    else notes.push('nessuno strumento per il codice morto (vulture)');
+    if (profiles.includes('node-ts')) steps.push(...py.map(([name, args]) => ({ name: `py-${name}`, argv: ['python', '-m', ...args] })));
+    else return { steps: py, notes };
+  }
+  return { steps, notes };
+}
+
+function checkFile(config, steps) {
+  const lines = (items) => `[\n${items.map((s) => `  ${JSON.stringify(s)},`).join('\n')}\n]`;
+  if (config.check.file === 'scripts/check.mjs') return asset('scripts/check.mjs').replace('/* @steps */ []', `/* @steps */ ${lines(steps)}`);
+  if (config.check.file === 'scripts/check.py') return asset('scripts/check.py').replace('STEPS = []  # @steps', `STEPS = ${lines(steps).replace('[', '[  # @steps')}`);
+  throw new Refusal(`check.file è ${config.check.file}: un check personalizzato non si genera, lo scrive l'umano.`);
+}
+
+const INSTALL = {
+  'package-lock.json': 'npm ci',
+  'pnpm-lock.yaml': 'corepack enable && pnpm install --frozen-lockfile',
+  'yarn.lock': 'corepack enable && yarn install --immutable',
+};
+
+function nodeInstall(facts) {
+  const lock = Object.keys(INSTALL).find(facts.has);
+  return lock ? INSTALL[lock] : 'npm install # nessun lockfile: fissa le dipendenze e usa npm ci';
+}
+
+function pythonInstall(facts) {
+  const reqs = ['requirements.txt', 'requirements-dev.txt'].filter(facts.has);
+  if (reqs.length > 0) return `python -m pip install ${reqs.map((r) => `-r ${r}`).join(' ')}`;
+  return 'python -m pip install -e . # controlla gli extra di sviluppo (es. ".[dev]") o usa il gestore del repo';
+}
+
+function githubWorkflow(facts, config) {
+  const steps = [];
+  if (config.profiles.includes('node-ts')) {
+    const version = facts.has('.nvmrc') ? 'node-version-file: .nvmrc' : facts.has('.node-version') ? 'node-version-file: .node-version' : 'node-version: 22';
+    steps.push('      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0', '        with:', `          ${version}`, '      - name: Install Node dependencies', `        run: ${nodeInstall(facts)}`);
+  }
+  if (config.profiles.includes('python')) {
+    const version = facts.has('.python-version') ? 'python-version-file: .python-version' : 'python-version: "3.12"';
+    steps.push('      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0', '        with:', `          ${version}`, '      - name: Install Python dependencies', `        run: ${pythonInstall(facts)}`);
+  }
+  return asset('ci/github/harness.yml').replace('{{SETUP}}', steps.join('\n')).replace('{{CHECK}}', config.check.argv.join(' '));
+}
+
+function dependabot(config) {
+  const block = (eco) => `  - package-ecosystem: ${eco}\n    directory: /\n    schedule:\n      interval: weekly`;
+  const ecosystems = [config.profiles.includes('node-ts') && block('npm'), config.profiles.includes('python') && block('pip')].filter(Boolean);
+  return asset('ci/github/dependabot.yml').replace('{{ECOSYSTEMS}}\n', ecosystems.length ? `${ecosystems.join('\n')}\n` : '');
+}
+
+const IMAGES = {
+  node: ['node 22 on Debian bookworm, with git · pinned: 2026-11-14', 'node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb'],
+  python: ['python 3.12 slim on Debian bookworm · pinned: 2026-11-14', 'python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df'],
+};
+
+function gitlabCi(facts, config) {
+  const node = config.profiles.includes('node-ts');
+  const [note, image] = node ? IMAGES.node : IMAGES.python;
+  const install = [node && nodeInstall(facts), config.profiles.includes('python') && pythonInstall(facts)].filter(Boolean);
+  const mixedNote = node && config.profiles.includes('python') ? ' · repo misto: questa immagine non ha Python, aggiungilo o dividi il job' : '';
+  return asset('ci/gitlab/gitlab-ci.yml')
+    .replace('{{IMAGE_NOTE}}', note + mixedNote)
+    .replace('{{IMAGE}}', image)
+    .replace('{{INSTALL}}', install.map((i) => `    - ${i}`).join('\n'))
+    .replace('{{CHECK}}', config.check.argv.join(' '));
+}
+
+// ----------------------------------------------------------------------------------------------- layers
+
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+const owned = (rel, from = rel, mode) => ({ rel, kind: 'owned', content: () => asset(from), mode });
+const keep = (rel, content) => ({ rel, kind: 'keep', content });
+const edit = (rel, change) => ({ rel, kind: 'edit', change });
+const LIB = owned('.claude/hooks/lib.mjs', 'claude/hooks/lib.mjs');
+const WEAKENING = owned('.claude/hooks/weakening.mjs', 'claude/hooks/weakening.mjs');
+const GUARD = owned('.claude/hooks/guard.mjs', 'claude/hooks/guard.mjs');
+
+function settingsEdit(layer) {
+  return edit('.claude/settings.json', (text) => {
+    let current = {};
+    if (text !== null) {
+      current = (() => {
+        try {
+          return JSON.parse(text.replace(/^﻿/, ''));
+        } catch {
+          throw new Refusal('.claude/settings.json non è JSON valido: correggilo prima.');
+        }
+      })();
+    }
+    if (current === null || typeof current !== 'object' || Array.isArray(current)) throw new Refusal('.claude/settings.json non contiene un oggetto JSON.');
+    return `${JSON.stringify(mergeSettings(current, SETTINGS_FRAGMENTS[layer]), null, 2)}\n`;
+  });
+}
+
+function needConfig(ctx) {
+  if (!ctx.config) throw new Refusal('Manca .claude/harness.json valido: applica prima lo strato 2.');
+  return ctx.config;
+}
+
+function plan(layer, ctx) {
+  switch (layer) {
+    case 1:
+      return [
+        keep('AGENTS.md', () => asset('AGENTS.template.md')),
+        edit('CLAUDE.md', (text) => {
+          if (text !== null && /^@AGENTS\.md\s*$/m.test(text)) return text;
+          return text === null ? '@AGENTS.md\n' : `${text.replace(/\n*$/, '\n\n')}@AGENTS.md\n`;
+        }),
+      ];
+    case 2:
+      return [keep('.claude/harness.json', () => `${JSON.stringify(buildConfig(ctx.facts, chooseProfiles(ctx.facts, ctx.profile), chooseCi(ctx.facts, ctx.ci)), null, 2)}\n`), LIB];
+    case 3: {
+      const config = needConfig(ctx);
+      return [keep(config.check.file, () => {
+        const { steps, notes } = buildSteps(ctx.facts, config.profiles);
+        ctx.notes.push(...notes.map((n) => `check: ${n}`));
+        return checkFile(config, steps);
+      }), LIB];
+    }
+    case 4:
+      needConfig(ctx);
+      return [LIB, GUARD, settingsEdit(4)];
+    case 5:
+      needConfig(ctx);
+      return [LIB, owned('.claude/hooks/file-check.mjs', 'claude/hooks/file-check.mjs'), settingsEdit(5)];
+    case 6: {
+      const config = needConfig(ctx);
+      if (!ctx.facts.has(config.check.file)) throw new Refusal(`Manca ${config.check.file}: applica prima lo strato 3.`);
+      return [LIB, WEAKENING, owned('.claude/hooks/stop-check.mjs', 'claude/hooks/stop-check.mjs'), settingsEdit(6)];
+    }
+    case 7:
+      return [LIB, GUARD, settingsEdit(7)];
+    case 8:
+      needConfig(ctx);
+      return [LIB, owned('.claude/hooks/pre-commit.mjs', 'claude/hooks/pre-commit.mjs'), owned('.githooks/pre-commit', 'githooks/pre-commit', 0o755)];
+    case 9: {
+      const config = needConfig(ctx);
+      if (!ctx.facts.has(config.check.file)) throw new Refusal(`Manca ${config.check.file}: applica prima lo strato 3.`);
+      if (!config.check.argv.every((a) => /^[\w./-]+$/.test(a))) throw new Refusal('check.argv contiene caratteri che la CI non può scrivere così come sono: scrivi la CI a mano.');
+      if (config.ci.length === 0) throw new Refusal('harness.json ha "ci": []. Indica --ci github o gitlab allo strato 2, o correggi "ci" a mano.');
+      const files = [LIB, WEAKENING];
+      if (config.ci.includes('github')) files.push(keep('.github/workflows/harness.yml', () => githubWorkflow(ctx.facts, config)), keep('.github/dependabot.yml', () => dependabot(config)));
+      if (config.ci.includes('gitlab')) files.push(keep('.gitlab-ci.yml', () => gitlabCi(ctx.facts, config)));
+      return files;
+    }
+    case 10:
+      return [LIB, WEAKENING, owned('.claude/agents/adversarial-reviewer.md', 'claude/agents/adversarial-reviewer.md'), owned('.claude/commands/adversarial-review.md', 'claude/commands/adversarial-review.md')];
+    case 11:
+      if (!ctx.facts.has('AGENTS.md')) throw new Refusal('Manca AGENTS.md: applica prima lo strato 1.');
+      return [
+        keep('docs/harness-log.md', () => asset('harness-log.template.md').replace('{{YYYY-MM-DD}}', today())),
+        edit('AGENTS.md', (text) => (/^## Quando sbagli\s*$/m.test(text) ? text : `${text.replace(/\n*$/, '\n\n')}${asset('AGENTS.quando-sbagli.md')}`)),
+      ];
+    default:
+      throw new Refusal('Lo strato va da 1 a 11.');
+  }
+}
+
+// ----------------------------------------------------------------------------------------------- git and files
+
+function git(repo, args) {
+  const program = resolveProgram('git', repo);
+  if (!program) throw new Refusal('git non è nel PATH.');
+  return spawnSync(program.command, ['-c', 'core.quotepath=off', ...args], { cwd: repo, encoding: 'utf8', shell: false, timeout: 60_000, windowsHide: true });
+}
+
+function preconditions(repo) {
+  const top = git(repo, ['rev-parse', '--show-toplevel']);
+  if (top.status !== 0) throw new Refusal('Non è un repo git.');
+  if (path.resolve(fs.realpathSync.native(top.stdout.trim())) !== repo) throw new Refusal('Indica la radice del repo (--repo), non una sottocartella.');
+  const branch = git(repo, ['symbolic-ref', '--short', '-q', 'HEAD']).stdout.trim();
+  if (!branch) throw new Refusal('HEAD non è su un ramo: crea il ramo harness/setup (git switch -c harness/setup).');
+  if (['main', 'master'].includes(branch)) throw new Refusal(`Sei su ${branch}: setup non lavora sul ramo principale. Crea il ramo con: git switch -c harness/setup`);
+  const status = git(repo, ['status', '--porcelain=v1', '--untracked-files=all']);
+  if (status.status !== 0) throw new Refusal('git status non risponde.');
+  if (status.stdout.trim() !== '') throw new Refusal("L'albero di lavoro non è pulito: committa o metti da parte le modifiche, così ogni strato resta un commit suo.");
+}
+
+/** Writes a file inside the repo, never through a link. */
+function writeInside(repo, rel, content, mode) {
+  const target = path.join(repo, ...rel.split('/'));
+  let dir = repo;
+  for (const part of rel.split('/').slice(0, -1)) {
+    dir = path.join(dir, part);
+    const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+    if (!stat) fs.mkdirSync(dir);
+    else if (!stat.isDirectory()) throw new Refusal(`${rel}: un componente del percorso è un link o un file, non scrivo.`);
+  }
+  if (fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Refusal(`${rel} è un link: non scrivo attraverso un link.`);
+  fs.writeFileSync(target, content);
+  if (mode && process.platform !== 'win32') fs.chmodSync(target, mode);
+}
+
+export function applyLayer(layer, { repo, profile, ci, dryRun = false }) {
+  repo = fs.realpathSync.native(repo);
+  preconditions(repo);
+  const facts = repoFacts(repo);
+  const existing = readJson(path.join(repo, '.claude', 'harness.json'));
+  let config = null;
+  if (existing) {
+    try {
+      config = validateConfig(existing);
+    } catch (error) {
+      throw new Refusal(error.message);
+    }
+  }
+  const ctx = { facts, config, notes: [], profile, ci };
+  const report = [];
+  const changed = [];
+  for (const item of plan(layer, ctx)) {
+    const file = path.join(repo, ...item.rel.split('/'));
+    // Compared without CR: a Windows checkout with autocrlf is not a change.
+    const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n') : null;
+    let next;
+    if (item.kind === 'keep') next = current ?? item.content();
+    else if (item.kind === 'owned') next = item.content();
+    else next = item.change(current);
+    if (current !== null && next === current) {
+      report.push(`= ${item.kind === 'keep' ? 'presente, non lo tocco' : 'invariato'}  ${item.rel}`);
+      continue;
+    }
+    report.push(`${current === null ? '+ creato' : '~ aggiornato'}  ${item.rel}`);
+    if (!dryRun) writeInside(repo, item.rel, next, item.mode);
+    changed.push(item);
+  }
+  if (!dryRun && changed.length > 0) {
+    const add = git(repo, ['add', '--', ...changed.map((c) => c.rel)]);
+    if (add.status !== 0) throw new Refusal('git add non è riuscito.');
+    for (const c of changed.filter((i) => i.mode)) git(repo, ['update-index', '--chmod=+x', '--', c.rel]);
+  }
+  return { report, notes: ctx.notes, changed: changed.map((c) => c.rel), commit: changed.length > 0 ? LAYERS[layer].commit : null };
+}
+
+const HUMAN_STEPS = {
+  1: 'Compila i segnaposto {{…}} di AGENTS.md con fatti del repo (git add AGENTS.md) prima del commit.',
+  4: 'Gli hook valgono dalla prossima sessione di Claude Code, o dopo averli rivisti in /hooks.',
+  5: 'Gli hook valgono dalla prossima sessione di Claude Code, o dopo averli rivisti in /hooks.',
+  6: 'Gli hook valgono dalla prossima sessione di Claude Code, o dopo averli rivisti in /hooks.',
+  7: 'Gli hook valgono dalla prossima sessione di Claude Code, o dopo averli rivisti in /hooks.',
+  8: "Per attivarlo serve l'umano: git config core.hooksPath .githooks",
+  9: 'Controlla la riga di installazione delle dipendenze nella CI prima del commit.',
+};
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const args = process.argv.slice(2);
+    const options = { repo: '.' };
+    let layer = null;
+    for (let i = 0; i < args.length; i += 1) {
+      const a = args[i];
+      if (a === '--dry-run') options.dryRun = true;
+      else if (['--repo', '--profile', '--ci'].includes(a) && args[i + 1]) options[a.slice(2)] = args[(i += 1)];
+      else if (/^\d+$/.test(a) && layer === null) layer = Number(a);
+      else throw new Refusal('Uso: apply-layer.mjs <1-11> [--repo <dir>] [--profile node-ts|python|mixed] [--ci github,gitlab|none] [--dry-run]');
+    }
+    if (!LAYERS[layer]) throw new Refusal('Lo strato va da 1 a 11.');
+    const result = applyLayer(layer, options);
+    console.log(`S${layer} · ${LAYERS[layer].title}`);
+    for (const line of [...result.report, ...result.notes.map((n) => `! ${n}`)]) console.log(line);
+    if (result.commit) {
+      if (HUMAN_STEPS[layer]) console.log(`! ${HUMAN_STEPS[layer]}`);
+      console.log(`${options.dryRun ? 'prova, niente scritto' : 'in stage'} · commit: ${result.commit}`);
+    } else console.log('nessuna modifica: lo strato è già a posto');
+  } catch (error) {
+    console.error(error instanceof Refusal ? error.message : `apply-layer: errore inatteso (${error.code ?? error.name}). Niente in stage.`);
+    process.exit(1);
+  }
+}
