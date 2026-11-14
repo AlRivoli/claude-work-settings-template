@@ -26,6 +26,12 @@
       "description": "Convenzioni e skill per progetti fullstack Nuxt (Vue + Nitro)."
     },
     {
+      "name": "agent-harness",
+      "source": "./agent-harness",
+      "description": "Harness per agenti: audit sulla checklist AINE, strati S1-S11 con hook di protezione, check unico, CI fissata per SHA e ciclo di apprendimento. Solo per repo fidati; audit, setup e verify si avviano a mano.",
+      "license": "MIT"
+    },
+    {
       "name": "superpowers",
       "source": {
         "source": "git-subdir",

@@ -1,0 +1,33 @@
+# agent-harness
+
+Plugin di Claude Code che prepara un repo perché un agente ci lavori senza fare danni. L'agente sa cosa leggere, non tocca i file che decidono se il lavoro è finito, non chiude il turno con il check rosso e non legge segreti. MIT.
+
+| Skill | Cosa fa | Chi la avvia |
+| --- | --- | --- |
+| `/agent-harness:audit` | Risponde alle 46 domande della checklist AINE e alle estensioni E1–E7, scrive `AI-READINESS.md` e `.claude/harness-status.json` | solo l'umano |
+| `/agent-harness:setup [N…]` | Applica gli strati S1–S11, un commit per strato su un ramo non `main` | solo l'umano |
+| `/agent-harness:verify` | Prova che ogni strato ferma davvero l'errore (Task 4, non ancora qui) | solo l'umano |
+| `/agent-harness:learn` | Trasforma un errore corretto in una riga del registro, poi in una regola o in un check, sempre dopo un sì | l'umano o il modello |
+
+Gli strati e i loro file sono in [skills/setup/references/layers.md](skills/setup/references/layers.md).
+
+## Requisiti e limiti
+
+- Node 20 o successivo: gli hook e gli script sono Node senza dipendenze.
+- Solo repo fidati: gli hook lanciano gli strumenti del repo (linter, test).
+- Il plugin non installa nulla, non tocca `~/.claude` né la configurazione globale di git, non fa push.
+- Gli hook non vedono le scritture fatte da Bash. Le coprono il check allo Stop, il pre-commit e la CI.
+
+## Test
+
+```bash
+node --test agent-harness/tests/
+```
+
+## Provenienza
+
+Il codice e i testi nascono dalla spec funzionale del progetto, dalla documentazione ufficiale di Claude Code su hook e permessi, da standard pubblici (OWASP, pin per SHA, Dependabot) e da file nostri precedenti: `write-status.mjs`, la skill `learn`, il modello del registro e la sezione «Quando sbagli».
+
+Compromesso dichiarato: chi ha scritto la spec aveva visto l'elenco dei file di un harness precedente, non il loro contenuto. Il codice di questo plugin è scritto da zero a partire dalla spec.
+
+Le 46 domande dell'audit vengono dalla checklist AINE di [alfonsograziano/skills](https://github.com/alfonsograziano/skills) (`aine-readiness-analyzer`), licenza MIT, Copyright (c) 2026 Alfonso Graziano. La nota di licenza completa è in [THIRD-PARTY.md](../THIRD-PARTY.md).

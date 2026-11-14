@@ -1,0 +1,10 @@
+{
+  "name": "agent-harness",
+  "version": "0.1.0",
+  "description": "Prepara un repo perché un agente ci lavori senza fare danni: audit sulla checklist AINE, strati S1-S11 (AGENTS.md, check unico, file protetti, check sul file e allo Stop, segreti negati, pre-commit, CI fissata per SHA, revisore avversariale, registro degli errori) e ciclo di apprendimento. audit, setup e verify si avviano solo a mano.",
+  "author": {
+    "name": "AlRivoli"
+  },
+  "license": "MIT",
+  "keywords": ["harness", "hooks", "agents", "security", "ci"]
+}
