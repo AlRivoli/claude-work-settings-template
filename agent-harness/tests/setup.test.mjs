@@ -1,0 +1,199 @@
+// apply-layer.mjs (setup), the settings it writes (S4-S7), the pre-commit hook (S8) and the plugin's structure.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { globMatch, validateConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
+import { LAYERS, denyRules, mergeSettings, SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
+import { APPLY_LAYER, ASSETS, PLUGIN, git, tempDir, write } from './helpers.mjs';
+
+function project(t, files, branch = 'harness/setup') {
+  const repo = tempDir(t);
+  git(repo, 'init', '-q', '-b', 'main');
+  for (const [rel, content] of Object.entries(files)) write(repo, rel, content);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'init');
+  if (branch !== 'main') git(repo, 'switch', '-q', '-c', branch);
+  return repo;
+}
+
+const apply = (repo, ...args) => spawnSync(process.execPath, [APPLY_LAYER, ...args.map(String), '--repo', repo], { encoding: 'utf8', timeout: 60_000 });
+const commit = (repo, n) => git(repo, 'commit', '-q', '-m', `layer ${n}`);
+
+const NODE_REPO = {
+  'package.json': JSON.stringify({ name: 'demo', devDependencies: { eslint: '9', typescript: '5', vitest: '3', prettier: '3' } }),
+  'package-lock.json': '{}',
+  'tsconfig.json': '{}',
+  '.github/.keep': '',
+};
+
+test('setup: every layer is one staged change; a second run changes nothing', (t) => {
+  const repo = project(t, NODE_REPO);
+  for (let n = 1; n <= 11; n += 1) {
+    const r = apply(repo, n);
+    assert.equal(r.status, 0, `S${n}: ${r.stderr}`);
+    assert.match(r.stdout, new RegExp(`commit: ${LAYERS[n].commit.replace(/[()]/g, '\\$&')}`));
+    assert.equal(commit(repo, n).status, 0, `S${n} left nothing to commit`);
+    assert.equal(git(repo, 'status', '--porcelain').stdout, '', `S${n} left files out of the commit`);
+  }
+  for (let n = 1; n <= 11; n += 1) {
+    const r = apply(repo, n);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /nessuna modifica/, `S${n} changed something on a second run`);
+  }
+  const config = validateConfig(JSON.parse(fs.readFileSync(path.join(repo, '.claude', 'harness.json'), 'utf8')));
+  assert.deepEqual(config.profiles, ['node-ts']);
+  assert.deepEqual(config.ci, ['github']);
+  assert.deepEqual(config.fileChecks.map((c) => c.name), ['format', 'lint'], 'biome is not declared: no biome check');
+  const check = fs.readFileSync(path.join(repo, 'scripts', 'check.mjs'), 'utf8');
+  for (const step of ['"format"', '"lint"', '"types"', '"test"']) assert.ok(check.includes(step), step);
+  assert.match(git(repo, 'ls-files', '-s', '.githooks/pre-commit').stdout, /^100755 /, 'pre-commit must be executable');
+  const workflow = fs.readFileSync(path.join(repo, '.github', 'workflows', 'harness.yml'), 'utf8');
+  for (const uses of workflow.match(/uses: \S+/g)) assert.match(uses, /@[0-9a-f]{40}$/, `${uses} is not pinned to a SHA`);
+  assert.doesNotMatch(workflow, /pull_request_target|write-all|: write/);
+  assert.match(workflow, /run: npm ci/);
+  assert.match(workflow, /run: node scripts\/check\.mjs/);
+  assert.match(fs.readFileSync(path.join(repo, 'CLAUDE.md'), 'utf8'), /^@AGENTS\.md$/m);
+  assert.match(fs.readFileSync(path.join(repo, 'AGENTS.md'), 'utf8'), /## Quando sbagli[\s\S]*\/agent-harness:learn/);
+});
+
+test('setup: refuses main, a dirty tree and a layer without its prerequisites', (t) => {
+  const onMain = project(t, NODE_REPO, 'main');
+  const main = apply(onMain, 1);
+  assert.equal(main.status, 1);
+  assert.match(main.stderr, /git switch -c harness\/setup/);
+  const dirty = project(t, NODE_REPO);
+  write(dirty, 'src/wip.ts', 'x');
+  assert.match(apply(dirty, 1).stderr, /non è pulito/);
+  const fresh = project(t, NODE_REPO);
+  assert.match(apply(fresh, 4).stderr, /strato 2/);
+  assert.match(apply(fresh, 11).stderr, /strato 1/);
+  assert.equal(git(fresh, 'status', '--porcelain').stdout, '', 'a refused layer wrote something');
+});
+
+test('setup: a Python-only repo gets check.py and never a Node command', (t) => {
+  const repo = project(t, { 'pyproject.toml': '[project]\nname = "demo"\n[dependency-groups]\ndev = ["ruff", "pytest", "mypy"]\n', '.gitlab-ci.yml.keep': '' });
+  for (const n of [2, 3]) {
+    assert.equal(apply(repo, n, ...(n === 2 ? ['--ci', 'gitlab'] : [])).status, 0);
+    commit(repo, n);
+  }
+  const configText = fs.readFileSync(path.join(repo, '.claude', 'harness.json'), 'utf8');
+  assert.doesNotMatch(configText, /\bnpm\b|\bnpx\b|eslint|prettier|biome|"tsc"/);
+  const config = validateConfig(JSON.parse(configText));
+  assert.deepEqual(config.check.argv, ['python', '-I', 'scripts/check.py']);
+  assert.deepEqual(config.fileChecks.map((c) => c.name), ['lint', 'format', 'mypy']);
+  const check = fs.readFileSync(path.join(repo, 'scripts', 'check.py'), 'utf8');
+  assert.ok(check.includes('["test",["pytest","-q"]]'), 'pytest step');
+  assert.equal(apply(repo, 9).status, 0);
+  const ci = fs.readFileSync(path.join(repo, '.gitlab-ci.yml'), 'utf8');
+  assert.match(ci, /image: python:3\.12-slim-bookworm@sha256:[0-9a-f]{64}/);
+  assert.match(ci, /python -I scripts\/check\.py/);
+  assert.doesNotMatch(ci.split('\nweakening:')[0], /\bnpm\b/);
+  const python = ['python3', 'python', 'py'].find((p) => spawnSync(p, ['--version']).status === 0);
+  if (python) {
+    const r = spawnSync(python, ['-c', `import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())`, path.join(repo, 'scripts', 'check.py')], { encoding: 'utf8' });
+    assert.equal(r.status, 0, `generated check.py does not parse: ${r.stderr}`);
+  }
+});
+
+test('settings: merging keeps the existing keys and never duplicates a hook or a rule', () => {
+  const existing = { model: 'x', permissions: { allow: ['Bash(npm test)'], deny: ['Read(./secrets/**)'] }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'other' }] }] } };
+  let merged = existing;
+  for (const n of [4, 5, 6, 7, 4, 7]) merged = mergeSettings(merged, SETTINGS_FRAGMENTS[n]);
+  assert.equal(merged.model, 'x');
+  assert.deepEqual(merged.permissions.allow, ['Bash(npm test)']);
+  assert.equal(merged.permissions.deny[0], 'Read(./secrets/**)');
+  assert.equal(new Set(merged.permissions.deny).size, merged.permissions.deny.length);
+  assert.equal(merged.hooks.PreToolUse.length, 3);
+  assert.equal(merged.hooks.PostToolUse.length, 1);
+  assert.equal(merged.hooks.Stop.length, 1);
+  for (const entry of [...merged.hooks.PreToolUse.slice(1), ...merged.hooks.PostToolUse, ...merged.hooks.Stop]) {
+    assert.match(entry.hooks[0].command, /^node "\$CLAUDE_PROJECT_DIR\/\.claude\/hooks\/[a-z-]+\.mjs"$/, 'a fixed literal command');
+  }
+});
+
+// .env.keys (dotenvx private keys) and .env.me (dotenv-vault token) unlock every encrypted .env: never drop them.
+const MUST_DENY = ['.env', '.env.local', '.env.production.local', '.env.keys', '.env.me', '.env.vault', '.env.dev', '.env.development',
+  '.env.test', '.env.ci', '.env.e2e', '.env.qa', '.env.uat', '.env.stage', '.env.staging', '.env.preprod', '.env.prod', '.env.production', 'id_ed25519', 'server.pem'];
+const ruleMatches = (rule, prefix, name) => rule.startsWith(prefix) && globMatch(rule.slice(prefix.length, -1), name);
+
+test('settings: secrets are denied to Read and Edit, at the root and in subfolders; the examples stay readable', () => {
+  const rules = denyRules();
+  for (const name of MUST_DENY) {
+    for (const tool of ['Read', 'Edit']) {
+      assert.ok(rules.some((r) => ruleMatches(r, `${tool}(./`, name)), `${tool} ${name} at the root`);
+      assert.ok(rules.some((r) => ruleMatches(r, `${tool}(**/`, `apps/web/${name}`.split('/').pop())), `${tool} ${name} in subfolders`);
+    }
+  }
+  for (const name of ['.env.example', '.env.sample', '.env.template']) {
+    assert.ok(!rules.some((r) => ruleMatches(r, 'Read(./', name) || ruleMatches(r, 'Read(**/', name)), `${name} must stay readable`);
+  }
+  assert.ok(!rules.some((r) => /\.env\.\*\)$/.test(r)), 'a catch-all .env.* rule would hide .env.example');
+});
+
+test('pre-commit: refuses a staged secret or .env file without printing the value; lets a clean commit through', (t) => {
+  const repo = project(t, NODE_REPO);
+  for (const n of [2, 8]) {
+    assert.equal(apply(repo, n).status, 0);
+    commit(repo, n);
+  }
+  git(repo, 'config', 'core.hooksPath', '.githooks');
+  const fakeKey = ['AKIA', 'ABCDEFGHIJKLMNOP'].join('');
+  write(repo, 'src/config.ts', `export const key = "${fakeKey}";\n`);
+  git(repo, 'add', 'src/config.ts');
+  const secret = git(repo, 'commit', '-m', 'add config');
+  if (/cannot spawn|No such file/.test(secret.stderr)) return t.skip(`git cannot run a node hook here: ${secret.stderr}`);
+  assert.notEqual(secret.status, 0, 'a commit with a key went through');
+  assert.match(secret.stderr, /src\/config\.ts:1: chiave AWS/);
+  assert.ok(!secret.stderr.includes(fakeKey), 'the secret value was printed');
+  git(repo, 'reset', '-q');
+  fs.rmSync(path.join(repo, 'src', 'config.ts'));
+  write(repo, '.env', 'TOKEN=x\n');
+  git(repo, 'add', '-f', '.env');
+  assert.match(git(repo, 'commit', '-m', 'env').stderr, /\.env: file \.env con segreti/);
+  git(repo, 'reset', '-q');
+  fs.rmSync(path.join(repo, '.env'));
+  write(repo, 'src/ok.ts', 'export const ok = 1;\n');
+  git(repo, 'add', 'src/ok.ts');
+  const clean = git(repo, 'commit', '-q', '-m', 'ok');
+  assert.equal(clean.status, 0, clean.stderr);
+});
+
+// --------------------------------------------------------------------------------------------------- structure
+
+const pluginFiles = (dir = PLUGIN) =>
+  fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? pluginFiles(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+
+test('structure: every asset apply-layer names exists', () => {
+  const source = fs.readFileSync(APPLY_LAYER, 'utf8');
+  const names = [...source.matchAll(/asset\('([^']+)'\)|owned\('[^']+', '([^']+)'/g)].map((m) => m[1] ?? m[2]);
+  assert.ok(names.length > 10);
+  for (const name of names) assert.ok(fs.existsSync(path.join(ASSETS, name)), `missing asset ${name}`);
+  for (const name of ['claude/harness.node-ts.json', 'claude/harness.python.json']) assert.ok(fs.existsSync(path.join(ASSETS, name)));
+});
+
+test('structure: audit, setup and verify start only by hand; learn may be used by the model', () => {
+  const front = (skill) => fs.readFileSync(path.join(PLUGIN, 'skills', skill, 'SKILL.md'), 'utf8').split('---')[1];
+  for (const skill of ['audit', 'setup']) assert.match(front(skill), /^disable-model-invocation: true$/m, skill);
+  assert.doesNotMatch(front('learn'), /disable-model-invocation/);
+  const reviewer = fs.readFileSync(path.join(ASSETS, 'claude', 'agents', 'adversarial-reviewer.md'), 'utf8').split('---')[1];
+  assert.match(reviewer, /^tools: Read, Grep, Glob$/m, 'the reviewer must not have write tools');
+});
+
+test('structure: no personal data or absolute paths in the plugin', () => {
+  for (const file of pluginFiles()) {
+    if (file.includes(`${path.sep}tests${path.sep}`)) continue;
+    const text = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(text, /[A-Za-z]:[\\/]Users[\\/]|\/home\/[a-z]|\/Users\/[a-z]|[\w.+-]+@(?!users\.noreply|anthropic|example)[\w-]+\.[a-z]{2,}/i, path.relative(PLUGIN, file));
+  }
+});
+
+test('structure: the commands the skills name exist in the plugin', () => {
+  const skills = fs.readdirSync(path.join(PLUGIN, 'skills'));
+  for (const file of pluginFiles().filter((f) => /\.(md|mjs)$/.test(f))) {
+    for (const [, name] of fs.readFileSync(file, 'utf8').matchAll(/\/agent-harness:([a-z-]+)/g)) {
+      assert.ok(skills.includes(name) || name === 'verify', `${path.relative(PLUGIN, file)} names /agent-harness:${name}`);
+    }
+  }
+});
