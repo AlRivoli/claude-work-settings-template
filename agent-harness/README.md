@@ -30,4 +30,4 @@ Il codice e i testi nascono dalla spec funzionale del progetto, dalla documentaz
 
 Compromesso dichiarato: chi ha scritto la spec aveva visto l'elenco dei file di un harness precedente, non il loro contenuto. Il codice di questo plugin è scritto da zero a partire dalla spec.
 
-Le 46 domande dell'audit vengono dalla checklist AINE di [alfonsograziano/skills](https://github.com/alfonsograziano/skills) (`aine-readiness-analyzer`), licenza MIT, Copyright (c) 2026 Alfonso Graziano. La nota di licenza completa è in [THIRD-PARTY.md](../THIRD-PARTY.md).
+Le 46 domande dell'audit vengono dalla checklist AINE di [alfonsograziano/skills](https://github.com/alfonsograziano/skills) (`aine-readiness-analyzer`), licenza MIT, Copyright (c) 2026 Alfonso Graziano. La nota di licenza completa è in [THIRD-PARTY.md](THIRD-PARTY.md); il plugin è MIT ([LICENSE](LICENSE)).
