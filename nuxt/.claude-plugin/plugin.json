@@ -1,0 +1,8 @@
+{
+  "name": "nuxt",
+  "version": "0.1.0",
+  "description": "Convenzioni e skill per progetti fullstack Nuxt 3/4 (Vue + Nitro/h3): server route sicure con Zod, data fetching SSR-safe.",
+  "author": {
+    "name": "AlRivoli"
+  }
+}

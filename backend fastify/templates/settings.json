@@ -1,0 +1,14 @@
+{
+  "extraKnownMarketplaces": {
+    "work-settings": {
+      "source": {
+        "source": "github",
+        "repo": "AlRivoli/claude-work-settings-template",
+        "ref": "v0.1.0"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "backend-fastify@work-settings": true
+  }
+}
