@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  manifests:
+    name: JSON manifests
+    runs-on: ubuntu-latest
+    steps:
+      # Actions are pinned to a commit: a tag like v4 can be moved to different code.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Every JSON file (marketplace, plugins, hooks, settings templates) parses
+        # Folder names contain spaces: NUL-separated paths.
+        run: |
+          status=0
+          count=0
+          while IFS= read -r -d '' f; do
+            count=$((count + 1))
+            if jq empty "$f" > /dev/null 2>&1; then
+              echo "ok      $f"
+            else
+              echo "::error file=$f::invalid JSON"
+              status=1
+            fi
+          done < <(find . -name '*.json' -not -path './.git/*' -print0)
+          [ "$count" -gt 0 ] || { echo "::error::no JSON file found"; exit 1; }
+          exit $status
+
+  secrets:
+    name: secret scan
+    runs-on: ubuntu-latest
+    # On pull_request events gitleaks-action lists the PR's commits: without pull-requests: read
+    # the API answers 403 "Resource not accessible by integration".
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
