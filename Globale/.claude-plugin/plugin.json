@@ -1,0 +1,8 @@
+{
+  "name": "globale",
+  "version": "0.12.1",
+  "description": "Skill, agenti e regole globali: team di subagent (planner, implementer, test-engineer, documenter, security-reviewer, skill-auditor) orchestrati come tech-lead con modalità autonoma/step-by-step, convenzioni di commit, review NIS2/GDPR, coordinatore security-director, grafo del codice con graphify e un hook che ricorda di vettare le skill di terze parti prima di installarle.",
+  "author": {
+    "name": "AlRivoli"
+  }
+}
