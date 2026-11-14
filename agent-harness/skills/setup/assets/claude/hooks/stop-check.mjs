@@ -1,0 +1,121 @@
+#!/usr/bin/env node
+// agent-harness Stop hook (S6): the turn does not end while
+//   - the single check is red (a check that does not start is red),
+//   - the diff against HEAD adds skip/only markers or other weakenings,
+//   - a protected file differs from HEAD.
+// Exit 2 sends the reason back to the model. After stop.maxAttempts blocks in a row it lets go (exit 0) and tells
+// the human the check is RED. `stop_hook_active` only counts attempts, it never lets a red check through.
+// The counter lives outside the repo, one file per session; rewriting it can only bring the RED message forward.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ConfigError, ROOT, allowedPrograms, canonical, committedFiles, failedSteps, fence, globMatch, loadConfig, protectionRules, readHookInput, runProgram, sanitize } from './lib.mjs';
+import { workingTreeFindings, formatFinding } from './weakening.mjs';
+
+const CHECK_TIMEOUT_MS = 15 * 60_000;
+const NOT_YOURS = 'Non annullare modifiche che non hai fatto tu: fermati e chiedi all\'umano.';
+// Written on purpose by the audit script, through Bash: not a sign of tampering.
+const STATUS_FILE = '.claude/harness-status.json';
+
+const say = (text) => process.stderr.write(`${sanitize(text)}\n`);
+
+function counterFile(sessionId) {
+  // session_id is hook input: hashed, so it can never shape a path.
+  const key = crypto.createHash('sha256').update(`${ROOT}\0${sessionId}`).digest('hex').slice(0, 32);
+  return path.join(os.tmpdir(), 'agent-harness-stop', `${key}.json`);
+}
+
+function readAttempts(file) {
+  try {
+    const n = JSON.parse(fs.readFileSync(file, 'utf8')).attempts;
+    return Number.isInteger(n) && n >= 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeAttempts(file, attempts) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ attempts }));
+  } catch {
+    // Without a counter the hook keeps blocking: the human still sees the RED check.
+  }
+}
+
+/** Files that differ from HEAD (tracked, staged or not, and untracked), or null when git cannot say. */
+function changedFiles() {
+  const git = (args) => runProgram(['git', '-c', 'core.quotepath=off', ...args], { root: ROOT, allowed: new Set(['git']), timeoutMs: 60_000 });
+  if (git(['rev-parse', '--verify', '-q', 'HEAD']).status !== 0) return null;
+  const tracked = git(['diff', '--name-only', '-z', 'HEAD']);
+  const untracked = git(['ls-files', '--others', '--exclude-standard', '-z']);
+  if (tracked.status !== 0 || untracked.status !== 0) return null;
+  return [...tracked.output.split('\0'), ...untracked.output.split('\0')].filter(Boolean);
+}
+
+/** Every reason to block, as text for the model; empty when the turn may end. */
+function problems(config) {
+  const found = [];
+  const changed = changedFiles();
+  if (changed) {
+    const rules = protectionRules(config);
+    const committed = committedFiles(ROOT);
+    const touched = changed.filter((rel) => {
+      const form = canonical(rel);
+      // A new migration is fine; changing one that HEAD already has is not.
+      return form !== STATUS_FILE && rules.some((r) => globMatch(r.glob, form) && (!r.onlyIfCommitted || !committed || committed.has(form)));
+    });
+    if (touched.length > 0) found.push(`File protetti diversi da HEAD:\n${fence(touched.join('\n'), config.output)}\n${NOT_YOURS}`);
+    const weak = workingTreeFindings(ROOT);
+    if (weak.length > 0) {
+      found.push(`Il diff indebolisce i controlli:\n${fence(weak.map(formatFinding).join('\n'), config.output)}\nTogli il marcatore e correggi il codice o il test. Se non l'hai aggiunto tu: ${NOT_YOURS.toLowerCase()}`);
+    }
+  }
+  const run = runProgram(config.check.argv, { root: ROOT, allowed: allowedPrograms(config), timeoutMs: CHECK_TIMEOUT_MS });
+  if (run.status !== 0) {
+    found.push(`Check unico ROSSO (${config.check.argv.join(' ')}):\n${fence(failedSteps(run.output), config.output)}\nCorreggi il codice, non il check.`);
+  }
+  return found;
+}
+
+let hook = {};
+let config = null;
+let found;
+try {
+  hook = readHookInput();
+  try {
+    config = loadConfig(ROOT);
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    found = [`${error.message}\nSenza configurazione il check non parte: è ROSSO. Chiedi all'umano di correggerla.`];
+  }
+  if (config?.stop.allowUnattendedSkip && process.env.HARNESS_NO_STOP_CHECK === '1') {
+    const notice = 'agent-harness: check allo Stop SALTATO (run non presidiata: stop.allowUnattendedSkip e HARNESS_NO_STOP_CHECK=1).';
+    console.log(notice);
+    say(notice);
+    process.exit(0);
+  }
+  found ??= problems(config);
+} catch (error) {
+  // Only a code: an unexpected message may carry an absolute path or a value from the environment.
+  found = [`Errore interno nel check allo Stop (${error instanceof SyntaxError ? 'JSON' : error.code ?? error.name}): il check è da considerare ROSSO. Chiedi all'umano di lanciare /agent-harness:verify.`];
+}
+
+const file = counterFile(String(hook.session_id ?? ''));
+if (found.length === 0) {
+  fs.rmSync(file, { force: true });
+  process.exit(0);
+}
+const max = config?.stop.maxAttempts ?? 3;
+const attempts = (hook.stop_hook_active === true ? readAttempts(file) : 0) + 1;
+if (attempts > max) {
+  fs.rmSync(file, { force: true });
+  const message = `agent-harness: check ROSSO, mi fermo dopo ${max} tentativi. Serve un umano: lancia il check e guarda il diff.`;
+  console.log(JSON.stringify({ systemMessage: message }));
+  say(message);
+  process.exit(0);
+}
+writeAttempts(file, attempts);
+say(`agent-harness: non puoi chiudere il turno (tentativo ${attempts} di ${max}).\n\n${found.join('\n\n')}`);
+process.exit(2);

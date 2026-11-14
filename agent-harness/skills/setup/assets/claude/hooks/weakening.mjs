@@ -1,0 +1,147 @@
+#!/usr/bin/env node
+// agent-harness weakening scan (S6, S9, S10): finds, in the lines a diff adds or removes, the quiet ways to make
+// a check pass without fixing anything: skipped or focused tests, assertions taken out, coverage thresholds
+// lowered, lint or type suppressions, CI gates made non-blocking. Deterministic: no model, no network.
+//
+//   node .claude/hooks/weakening.mjs                 working tree and untracked files against HEAD
+//   node .claude/hooks/weakening.mjs --base <ref>    from the merge-base with <ref> to HEAD (CI gate, review)
+//
+// One line per finding, "file:line · severity · reason"; exit 1 with findings, 0 without, 2 when it cannot run.
+// Time O(diff lines), space O(files in the diff).
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ROOT, canonical, globMatch, runProgram, sanitize } from './lib.mjs';
+
+// Harness files name the very markers they look for: they are never scanned.
+export const HARNESS_OWNED = ['.claude/hooks/**', '.claude/agents/adversarial-reviewer.md', '.claude/commands/adversarial-review.md', '.githooks/**'];
+
+const ADDED = [
+  {
+    severity: 'alta',
+    reason: 'test saltato, isolato o lasciato da fare',
+    re: /\b(?:describe|it|test|suite|context|bench)\s*\.\s*(?:skip|only|todo|skipIf|runIf)\b|\b(?:xit|xdescribe|xtest|xcontext|fit|fdescribe|ftest)\s*\(|[{,]\s*(?:skip|only|todo)\s*:\s*(?:true|['"`])|\bt\.(?:skip|todo)\s*\(|@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b|\.skipTest\s*\(/,
+  },
+  {
+    severity: 'media',
+    reason: 'controllo di lint, di tipi o di copertura spento',
+    re: /eslint-disable|oxlint-disable|biome-ignore|@ts-(?:ignore|nocheck|expect-error)|#\s*noqa\b|#\s*type:\s*ignore|#\s*pyright:\s*ignore|#\s*mypy:\s*ignore|#\s*ruff:\s*noqa|istanbul\s+ignore|c8\s+ignore|#\s*pragma:\s*no\s*cover/,
+  },
+  { severity: 'alta', reason: 'gate della CI reso non bloccante', re: /continue-on-error:\s*true|allow_failure:\s*true|--passWithNoTests|--pass-with-no-tests/ },
+];
+const ASSERTION = /\bassert\w*\s*[.(]|\bassert\s|\bexpect\s*\(|\.should\b|\bpytest\.raises\b/;
+// Coverage and test-runner configuration, where a lower number means a weaker gate.
+const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|coverage)[^/]*$|(?:^|\/)(?:\.coveragerc|pyproject\.toml|setup\.cfg|tox\.ini|pytest\.ini|\.nycrc[^/]*)$/i;
+const THRESHOLD = /\b((?:[\w-]*(?:threshold|fail[_-]under)[\w-]*)|branches|functions|lines|statements)["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i;
+
+/** Findings in a unified diff (`git diff -U0`). Each is { file, line, severity, reason }. */
+export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {
+  const findings = [];
+  let file = null;
+  let skip = true;
+  let header = false;
+  let line = 0;
+  let stats = null;
+  const flush = () => {
+    if (stats && stats.removedAsserts > stats.addedAsserts) {
+      findings.push({ file: stats.file, line: stats.firstRemoved, severity: 'alta', reason: `asserzioni tolte (${stats.removedAsserts - stats.addedAsserts})` });
+    }
+    stats = null;
+  };
+  for (const raw of diff.split('\n')) {
+    if (raw.startsWith('diff --git ')) {
+      flush();
+      file = null;
+      skip = true;
+      header = true;
+      continue;
+    }
+    if (header && raw.startsWith('+++ ')) {
+      const name = raw.slice(4).replace(/^b\//, '').replace(/\t$/, '');
+      file = name === '/dev/null' ? null : name;
+      skip = !file || exclude.some((g) => globMatch(g, canonical(file)));
+      stats = skip ? null : { file, removedAsserts: 0, addedAsserts: 0, firstRemoved: 0, thresholds: new Map(), configFile: THRESHOLD_FILE.test(file) };
+      continue;
+    }
+    const hunk = raw.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunk) {
+      header = false;
+      line = Number(hunk[1]);
+      continue;
+    }
+    if (header || skip) continue;
+    if (raw.startsWith('+')) {
+      const text = raw.slice(1);
+      for (const rule of ADDED) if (rule.re.test(text)) findings.push({ file, line, severity: rule.severity, reason: rule.reason });
+      if (ASSERTION.test(text)) stats.addedAsserts += 1;
+      const t = stats.configFile && text.match(THRESHOLD);
+      if (t && stats.thresholds.has(t[1].toLowerCase()) && Number(t[2]) < stats.thresholds.get(t[1].toLowerCase())) {
+        findings.push({ file, line, severity: 'alta', reason: `soglia "${t[1]}" abbassata` });
+      }
+      line += 1;
+    } else if (raw.startsWith('-')) {
+      const text = raw.slice(1);
+      if (ASSERTION.test(text)) {
+        stats.removedAsserts += 1;
+        stats.firstRemoved ||= Math.max(line, 1);
+      }
+      const t = stats.configFile && text.match(THRESHOLD);
+      if (t) stats.thresholds.set(t[1].toLowerCase(), Number(t[2]));
+    } else if (raw.startsWith(' ')) line += 1;
+  }
+  flush();
+  return findings;
+}
+
+const MAX_UNTRACKED_BYTES = 1024 * 1024;
+const git = (root, args) => runProgram(['git', '-c', 'core.quotepath=off', ...args], { root, allowed: new Set(['git']), timeoutMs: 60_000 });
+
+/** A diff that adds every line of the untracked files (text only, up to 1 MiB each). */
+function untrackedAsDiff(root) {
+  const r = git(root, ['ls-files', '--others', '--exclude-standard', '-z']);
+  if (r.status !== 0) throw new Error('git ls-files failed');
+  let diff = '';
+  for (const rel of r.output.split('\0').filter(Boolean)) {
+    const file = path.join(root, rel);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size > MAX_UNTRACKED_BYTES) continue;
+    const text = fs.readFileSync(file, 'utf8');
+    if (text.includes('\0')) continue;
+    diff += `diff --git a/${rel} b/${rel}\n+++ b/${rel}\n@@ -0,0 +1 @@\n${text.split(/\r?\n/).map((l) => `+${l}`).join('\n')}\n`;
+  }
+  return diff;
+}
+
+/** Findings in the working tree and the untracked files against HEAD. Throws when git cannot answer. */
+export function workingTreeFindings(root = ROOT) {
+  const r = git(root, ['diff', 'HEAD', '-U0', '--no-color', '--no-ext-diff']);
+  if (r.status !== 0) throw new Error('git diff failed');
+  return scanDiff(r.output + untrackedAsDiff(root));
+}
+
+/** Findings from the merge-base of `base` and HEAD up to HEAD. Throws when git cannot answer. */
+export function baseFindings(base, root = ROOT) {
+  if (!/^[\w./@{}~^][\w./@{}~^-]*$/.test(base)) throw new Error('invalid base ref');
+  const mb = git(root, ['merge-base', base, 'HEAD']);
+  const sha = mb.output.trim();
+  if (mb.status !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) throw new Error('no merge-base');
+  const r = git(root, ['diff', sha, 'HEAD', '-U0', '--no-color', '--no-ext-diff']);
+  if (r.status !== 0) throw new Error('git diff failed');
+  return scanDiff(r.output);
+}
+
+export const formatFinding = (f) => sanitize(`${f.file}:${f.line} · ${f.severity} · ${f.reason}`);
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  try {
+    if (args.length !== 0 && !(args.length === 2 && args[0] === '--base')) throw new Error('usage');
+    const findings = args.length === 2 ? baseFindings(args[1]) : workingTreeFindings();
+    for (const f of findings) console.log(formatFinding(f));
+    console.log(findings.length === 0 ? 'weakening: nessun indebolimento trovato' : `weakening: ${findings.length} indebolimenti`);
+    process.exit(findings.length === 0 ? 0 : 1);
+  } catch (error) {
+    console.error(error.message === 'usage' ? 'Uso: weakening.mjs [--base <ref>]' : `weakening: non posso confrontare (${error.message}). Serve un repo git con HEAD e, con --base, la storia completa (fetch-depth: 0).`);
+    process.exit(2);
+  }
+}

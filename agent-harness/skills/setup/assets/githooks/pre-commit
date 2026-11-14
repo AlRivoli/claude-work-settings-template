@@ -1,0 +1,10 @@
+#!/usr/bin/env node
+// agent-harness pre-commit (S8). A human enables it once with: git config core.hooksPath .githooks
+// Only dynamic import: this file has no extension, so Node may load it as CommonJS or as ESM.
+// Git runs hooks from the root of the working tree.
+import('node:url')
+  .then(({ pathToFileURL }) => import(pathToFileURL(`${process.cwd()}/.claude/hooks/pre-commit.mjs`).href))
+  .catch(() => {
+    process.stderr.write('agent-harness pre-commit: non parte (manca .claude/hooks/pre-commit.mjs?). Commit rifiutato.\n');
+    process.exitCode = 1;
+  });
