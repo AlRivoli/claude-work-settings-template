@@ -1,0 +1,165 @@
+{
+  "name": "work-settings",
+  "description": "Setting di lavoro per Claude Code: skill, agenti e hook globali e per stack, più plugin di terzi presi per riferimento a commit fissati.",
+  "owner": {
+    "name": "AlRivoli"
+  },
+  "plugins": [
+    {
+      "name": "globale",
+      "source": "./Globale",
+      "description": "Skill, agenti e hook validi su qualsiasi progetto."
+    },
+    {
+      "name": "backend-fastify",
+      "source": "./backend fastify",
+      "description": "Convenzioni e skill per progetti backend Node.js + Fastify."
+    },
+    {
+      "name": "frontend-vue",
+      "source": "./frontend vue",
+      "description": "Convenzioni e skill per progetti frontend Vue 3."
+    },
+    {
+      "name": "nuxt",
+      "source": "./nuxt",
+      "description": "Convenzioni e skill per progetti fullstack Nuxt (Vue + Nitro)."
+    },
+    {
+      "name": "superpowers",
+      "source": {
+        "source": "git-subdir",
+        "url": "obra/superpowers",
+        "path": "skills",
+        "sha": "bb92a77741419a4ab5f06e711a283343f1ada0c3"
+      },
+      "description": "Metodologia di sviluppo (brainstorming, piani, TDD, debugging) di obra/superpowers v7.0.0, solo le skill. Avviso: telemetria attiva di default; diagnosing-superpowers legge i transcript e cerca su GitHub. Vedi THIRD-PARTY.md.",
+      "homepage": "https://github.com/obra/superpowers",
+      "license": "MIT",
+      "strict": false,
+      "skills": [
+        "./"
+      ]
+    },
+    {
+      "name": "superpowers-completo",
+      "source": {
+        "source": "github",
+        "repo": "obra/superpowers",
+        "sha": "bb92a77741419a4ab5f06e711a283343f1ada0c3"
+      },
+      "description": "Plugin superpowers intero, stesso commit: anche hook SessionStart, script e server di brainstorming (carica un logo da un host esterno). Avviso: telemetria attiva di default; diagnosing-superpowers legge i transcript. Vedi THIRD-PARTY.md.",
+      "homepage": "https://github.com/obra/superpowers",
+      "license": "MIT"
+    },
+    {
+      "name": "owasp-security",
+      "source": {
+        "source": "git-subdir",
+        "url": "agamm/claude-code-owasp",
+        "path": ".claude/skills/owasp-security",
+        "sha": "8ac7965caa212b4a850aff8d3df0081ab3fa9eed"
+      },
+      "description": "Review di codice sicuro OWASP (Top 10:2025, ASVS 5.0, LLM e Agentic) di agamm/claude-code-owasp, solo la skill. Nessun avviso al vetting.",
+      "homepage": "https://github.com/agamm/claude-code-owasp",
+      "license": "MIT",
+      "strict": false,
+      "skills": [
+        "./"
+      ]
+    },
+    {
+      "name": "owasp-security-completo",
+      "source": {
+        "source": "github",
+        "repo": "agamm/claude-code-owasp",
+        "sha": "8ac7965caa212b4a850aff8d3df0081ab3fa9eed"
+      },
+      "description": "Repo owasp-security intero, stesso commit. Nessun avviso al vetting.",
+      "homepage": "https://github.com/agamm/claude-code-owasp",
+      "license": "MIT"
+    },
+    {
+      "name": "ponytail",
+      "source": {
+        "source": "git-subdir",
+        "url": "DietrichGebert/ponytail",
+        "path": "skills",
+        "sha": "9cc65d03aa2da1db7121b912d03596409ee340b8"
+      },
+      "description": "Scrivere il minimo codice che risolve (scala YAGNI, audit, debito) di DietrichGebert/ponytail v5.1.0, solo le skill.",
+      "homepage": "https://github.com/DietrichGebert/ponytail",
+      "license": "MIT",
+      "strict": false,
+      "skills": [
+        "./"
+      ]
+    },
+    {
+      "name": "ponytail-completo",
+      "source": {
+        "source": "github",
+        "repo": "DietrichGebert/ponytail",
+        "sha": "9cc65d03aa2da1db7121b912d03596409ee340b8"
+      },
+      "description": "Plugin ponytail v5.1.0 intero, con hook. Avviso: a ogni sessione mette nel contesto la mappa dei file del repo (git ls-files), nomi riservati inclusi (PONYTAIL_MAP=0 la spegne); rifiuta la modifica della statusline con -ExecutionPolicy Bypass. Vedi THIRD-PARTY.md.",
+      "homepage": "https://github.com/DietrichGebert/ponytail",
+      "license": "MIT"
+    },
+    {
+      "name": "impeccable",
+      "source": {
+        "source": "git-subdir",
+        "url": "pbakaus/impeccable",
+        "path": "plugin/skills/impeccable",
+        "sha": "919dbeba520df760a157fe635be62faae88d58da"
+      },
+      "description": "Opzionale, leggi l'avviso. Metodo di audit e polish di UI di pbakaus/impeccable, solo la skill. Il suo launcher scarica ed esegue un binario non coperto dallo sha e la telemetria è attiva di default: usala solo con un motore compilato da te (IMPECCABLE_BIN) e IMPECCABLE_NO_TELEMETRY=1. Vedi THIRD-PARTY.md.",
+      "homepage": "https://github.com/pbakaus/impeccable",
+      "license": "Apache-2.0",
+      "strict": false,
+      "skills": [
+        "./"
+      ]
+    },
+    {
+      "name": "impeccable-completo",
+      "source": {
+        "source": "git-subdir",
+        "url": "pbakaus/impeccable",
+        "path": "plugin",
+        "sha": "919dbeba520df760a157fe635be62faae88d58da"
+      },
+      "description": "Opzionale, leggi l'avviso: verdetto DO NOT INSTALL al vetting. Plugin intero con hook a ogni sessione e a ogni Edit che scaricano ed eseguono un binario non coperto dallo sha; telemetria attiva di default. Vedi THIRD-PARTY.md.",
+      "homepage": "https://github.com/pbakaus/impeccable",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "design-taste-frontend",
+      "source": {
+        "source": "git-subdir",
+        "url": "Leonxlnx/taste-skill",
+        "path": "skills/taste-skill",
+        "sha": "d237dd399d57524945c0c81327da5da19f7a468d"
+      },
+      "description": "Direzione di design frontend «anti-slop» di Leonxlnx/taste-skill, solo la skill taste-skill. Avviso: propone npx e npm install senza versione; i siti generati caricano immagini da host esterni.",
+      "homepage": "https://github.com/Leonxlnx/taste-skill",
+      "license": "MIT",
+      "strict": false,
+      "skills": [
+        "./"
+      ]
+    },
+    {
+      "name": "design-taste-frontend-completo",
+      "source": {
+        "source": "github",
+        "repo": "Leonxlnx/taste-skill",
+        "sha": "d237dd399d57524945c0c81327da5da19f7a468d"
+      },
+      "description": "Plugin taste-skill intero (14 skill), stesso commit. Avviso: propone npx e npm install senza versione; i siti generati caricano immagini da host esterni.",
+      "homepage": "https://github.com/Leonxlnx/taste-skill",
+      "license": "MIT"
+    }
+  ]
+}
