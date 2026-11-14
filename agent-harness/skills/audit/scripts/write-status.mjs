@@ -158,11 +158,8 @@ function validate(entries, text, checklist, today) {
     if (!answers.has(String(n))) problems.push(`Manca la domanda ${n}: il report risponde a tutte le ${CORE_QUESTIONS} domande di references/checklist.md.`);
   }
   const extensionIds = Array.from({ length: EXTENSIONS }, (_, i) => `E${i + 1}`);
-  const presentExtensions = extensionIds.filter((id) => answers.has(id));
-  if (presentExtensions.length > 0 && presentExtensions.length < EXTENSIONS) {
-    const missing = extensionIds.filter((id) => !answers.has(id)).join(', ');
-    problems.push(`Sezione estensioni incompleta: mancano ${missing}. O tutte e ${EXTENSIONS}, o nessuna.`);
-  }
+  const missingExtensions = extensionIds.filter((id) => !answers.has(id));
+  if (missingExtensions.length > 0) problems.push(`Mancano le estensioni ${missingExtensions.join(', ')}: il report ha tutte le ${CORE_QUESTIONS} domande e tutte le ${EXTENSIONS} estensioni.`);
 
   const date = text.match(DATE);
   const iso = date && `${date[1]}-${date[2]}-${date[3]}`;

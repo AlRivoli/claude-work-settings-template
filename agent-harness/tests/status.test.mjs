@@ -20,7 +20,7 @@ function entry(id, { stato = 'PASS', priorita, strato, split = false } = {}) {
   return [`- [${stato === 'FAIL' ? ' ' : 'x'}] ${id}. Voce ${id}: mario.rossi@example.com, C:\\Users\\mario\\repo`, ...fields, '  - Prova: Stato: FAIL · nel testo della prova', ''].join('\n');
 }
 
-function report({ overrides = {}, skip = [], extensions = null, date = '2026-11-11', extra = '', bom = false } = {}) {
+function report({ overrides = {}, skip = [], extensions = Array(7).fill({}), date = '2026-11-11', extra = '', bom = false } = {}) {
   const core = [];
   for (let n = 1; n <= 46; n += 1) if (!skip.includes(n)) core.push(entry(String(n), overrides[n]));
   const ext = extensions ? ['## Estensioni', '', ...extensions.map((e, i) => entry(`E${i + 1}`, e))] : [];
@@ -58,7 +58,7 @@ test('status: counts PASS/FAIL/N/A, high-priority FAILs and the missing layers, 
   assert.deepEqual(Object.keys(status).sort(), STATUS_KEYS);
   assert.deepEqual(
     { ...status, commit: 'x' },
-    { schema: 2, harness: 'agent-harness', date: '2026-11-11', commit: 'x', pass: 41, fail: 3, na: 2, fail_alta: 2, estensioni_pass: 0, estensioni_totale: 0, strati_mancanti: [1, 3] },
+    { schema: 2, harness: 'agent-harness', date: '2026-11-11', commit: 'x', pass: 41, fail: 3, na: 2, fail_alta: 2, estensioni_pass: 7, estensioni_totale: 7, strati_mancanti: [1, 3] },
   );
   assert.equal(status.commit, null, 'not a git repo: no commit');
   const bytes = fs.readFileSync(fx.statusFile);
@@ -114,6 +114,7 @@ const INVALID = [
   ['a date that does not exist', { date: '2026-02-31' }, /\*\*Data:\*\*/],
   ['a date in the future', { date: tomorrow }, /futuro/],
   ['a partial extension section', { extensions: [{}, {}, {}] }, /estension/i],
+  ['no extension section', { extensions: null }, /E1, E2, E3, E4, E5, E6, E7/],
 ];
 for (const [name, options, message] of INVALID) {
   test(`status: refuses a report with ${name} and writes nothing`, (t) => {
