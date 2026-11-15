@@ -18,6 +18,7 @@ Gli strati e i loro file sono in [skills/setup/references/layers.md](skills/setu
 - Il plugin non installa nulla, non tocca `~/.claude` né la configurazione globale di git, non fa push.
 - Gli hook non vedono le scritture fatte da Bash. Le coprono il check allo Stop, il pre-commit e la CI.
 - Un file protetto cambiato con un commit lo ferma solo la CI, e solo se l'umano protegge il ramo principale e richiede la revisione dei code owner: il plugin scrive `CODEOWNERS` ma non può attivare la regola.
+- Il blocco dei `.env` in lettura (S7) guarda il file letto, il percorso e il glob della ricerca. Una ricerca Grep su una cartella intera senza glob non nomina il file e non è coperta: lì valgono le regole `deny` e il `.gitignore`.
 
 ## Test
 
@@ -31,4 +32,6 @@ Il codice e i testi nascono dalla spec funzionale del progetto, dalla documentaz
 
 Compromesso dichiarato: chi ha scritto la spec aveva visto l'elenco dei file di un harness precedente, non il loro contenuto. Il codice di questo plugin è scritto da zero a partire dalla spec.
 
-Le 46 domande dell'audit vengono dalla checklist AINE di [alfonsograziano/skills](https://github.com/alfonsograziano/skills) (`aine-readiness-analyzer`), licenza MIT, Copyright (c) 2026 Alfonso Graziano. La nota di licenza completa è in [THIRD-PARTY.md](THIRD-PARTY.md); il plugin è MIT ([LICENSE](LICENSE)).
+Il flusso dell'hook di Stop (un contatore dei tentativi per sessione, exit 2 per tenere aperto il turno, `systemMessage` all'umano quando si arriva al limite) è quello che impone l'API degli hook Stop di Claude Code, non una scelta presa da un altro harness. I messaggi dei file protetti sono stati riscritti dal loro significato, non da testi precedenti.
+
+Le 46 domande dell'audit, e le indicazioni da cui sono adattate le righe «Come», vengono dalla checklist AINE di [alfonsograziano/skills](https://github.com/alfonsograziano/skills) (`aine-readiness-analyzer`), licenza MIT, Copyright (c) 2026 Alfonso Graziano. La nota di licenza completa è in [THIRD-PARTY.md](THIRD-PARTY.md); il plugin è MIT ([LICENSE](LICENSE)).

@@ -1,6 +1,6 @@
 # Checklist dell'audit
 
-Fonte delle domande 1–46: checklist AINE di `alfonsograziano/skills` (`aine-readiness-analyzer`), MIT, Copyright (c) 2026 Alfonso Graziano: testo delle domande e priorità riportati così come sono, licenza in `THIRD-PARTY.md` alla radice del plugin. Le righe «Come», la mappa sugli strati e le estensioni E1–E7 sono di agent-harness.
+Fonte delle domande 1–46: checklist AINE di `alfonsograziano/skills` (`aine-readiness-analyzer`), MIT, Copyright (c) 2026 Alfonso Graziano: testo delle domande e priorità riportati così come sono, licenza in `THIRD-PARTY.md` alla radice del plugin. Le righe «Come» sono adattate dalle righe guida in corsivo della stessa checklist: tradotte e condensate, a volte con un dettaglio nostro (per esempio `git ls-files`). La mappa sugli strati e le estensioni E1–E7 sono di agent-harness.
 
 Per ogni voce: la domanda, la riga `Priorità · Strato` che il report copia identica (lo script la confronta con questo file) e come verificarla. Lo strato è quello di `/agent-harness:setup` che chiude il FAIL o, per le domande sul progetto, quello che lo rende visibile all'agente (S1, i limiti in AGENTS.md).
 

@@ -2,8 +2,10 @@
 
 `skills/audit/references/checklist.md` contains the 46 questions and their priorities from the
 `aine-readiness-analyzer` checklist of [alfonsograziano/skills](https://github.com/alfonsograziano/skills),
-at commit `5acc96696e415e0bd6a2682b7fa76874b009d2af`. The questions are copied as they are; the "Come"
-lines, the layer mapping and the extensions E1–E7 are agent-harness's own.
+at commit `5acc96696e415e0bd6a2682b7fa76874b009d2af`. The questions are copied as they are. The "Come"
+lines are adapted from the italic steer lines of the same checklist (`resources/REPORT-TEMPLATE.md`):
+translated into Italian and condensed, keeping their method and thresholds (for example the bytes / 4
+token estimate with the ~5k and ~10k marks). The layer mapping and the extensions E1–E7 are agent-harness's own.
 
 ```text
 MIT License
