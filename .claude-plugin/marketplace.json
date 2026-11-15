@@ -157,7 +157,7 @@
         "repo": "Leonxlnx/taste-skill",
         "sha": "d237dd399d57524945c0c81327da5da19f7a468d"
       },
-      "description": "Plugin taste-skill intero (14 skill), stesso commit. Avviso: propone npx e npm install senza versione; i siti generati caricano immagini da host esterni.",
+      "description": "Plugin taste-skill intero (13 skill), stesso commit. Avviso: propone npx e npm install senza versione; i siti generati caricano immagini da host esterni.",
       "homepage": "https://github.com/Leonxlnx/taste-skill",
       "license": "MIT"
     }
