@@ -39,17 +39,21 @@ const ADDED = [
     severity: 'alta',
     reason: 'test tolti dalla raccolta o dalla selezione',
     // -k, -m and --ignore only next to pytest or addopts: elsewhere (curl -k, python -m) they mean something else.
-    re: /--deselect\b|\bcollect_ignore(?:_glob)?\b|\b(?:pytest|py\.test|addopts)\b.*(?:^|[\s"'[,=])(?:-[km]|--ignore(?:-glob)?\b)/,
+    re: /--deselect\b|\bcollect_ignore(?:_glob)?\b|\b(?:pytest|py\.test|addopts)\b.*(?:^|[\s"'[,=])(?:-[km]|--ignore(?:-glob)?(?![\w-]))/,
   },
 ];
 // In a test-runner or tool configuration file (THRESHOLD_FILE), on any added line, continuation lines included.
 const SELECTION = 'test tolti dalla raccolta o dalla selezione';
-const CONFIG_ADDED = [
-  // An option that narrows the run; "python -m module" is not the pytest marker filter.
-  { severity: 'alta', reason: SELECTION, re: /(?:^|[\s"'[,=])(?:-[km]|--ignore(?:-glob)?\b|--deselect\b)(?<!\bpy(?:thon[\d.]*)?\s+-m)/ },
-  // Keys that choose where tests are collected.
-  { severity: 'alta', reason: SELECTION, re: /^\s*["']?(?:testpaths|norecursedirs|\w*PathIgnorePatterns|ignorePatterns)["']?\s*[:=](?!=)/ },
-];
+// An option that narrows the run. Not "-m <module>" ("python -m pytest", "coverage run -m pytest", "py -3 -m pip"),
+// which runs a module, nor longer options that only start the same (--ignore-path, --ignore-scripts). Not used in
+// package.json, where scripts run every kind of tool; a pytest command there is still caught by the rule above.
+const CONFIG_OPTION = {
+  severity: 'alta',
+  reason: SELECTION,
+  re: /(?:^|[\s"'[,=])(?:-k|-m(?!\s*(?:pytest|py\.test|unittest|coverage|pip|mypy|ruff|black|flake8|pylint|tox|nox|build|venv|http)\b)|--ignore(?:-glob)?(?![\w-])|--deselect\b)(?<!\bpy(?:thon[\d.]*)?\s+-m)/,
+};
+// Keys that choose where tests are collected.
+const CONFIG_KEY = { severity: 'alta', reason: SELECTION, re: /^\s*["']?(?:testpaths|norecursedirs|\w*PathIgnorePatterns|ignorePatterns)["']?\s*[:=](?!=)/ };
 // Keys that switch a lint, type or coverage rule off (extend-ignore, ignore_errors, per-file-ignores). Not in
 // package.json, where "ignore" is also the name of a common dependency. "pkg-ignore==1.0" is a requirement, not a key.
 const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: /^\s*["']?(?=[a-z_])[\w.-]*ignore[\w.-]*["']?\s*[:=](?!=)/i };
@@ -111,7 +115,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {
     if (header || skip) continue;
     if (raw.startsWith('+')) {
       const text = raw.slice(1);
-      const rules = !stats.configFile ? ADDED : [...ADDED, ...CONFIG_ADDED, ...(/(?:^|\/)package\.json$/i.test(file) ? [] : [IGNORE_KEY])];
+      const rules = !stats.configFile ? ADDED : [...ADDED, CONFIG_KEY, ...(/(?:^|\/)package\.json$/i.test(file) ? [] : [CONFIG_OPTION, IGNORE_KEY])];
       // One finding per reason and line: a general rule and a configuration rule may see the same option.
       const reasonsHere = new Set(rules.filter((rule) => rule.re.test(text)).map((rule) => `${rule.severity}\0${rule.reason}`));
       for (const key of reasonsHere) {

@@ -72,9 +72,10 @@ test('weakening: a lowered coverage threshold is found, a raised one is not', ()
 
 test('weakening: ordinary dependency and command lines in package.json, pyproject.toml, tox.ini and setup.cfg are not findings', () => {
   const lines = {
-    'package.json': ['+    "ignore": "^5.3.0",', '+    "eslint-plugin-ignore-x": "1.0.0",', '+    "test": "vitest run",', '+    "serve": "python -m http.server"'],
+    'package.json': ['+    "ignore": "^5.3.0",', '+    "eslint-plugin-ignore-x": "1.0.0",', '+    "test": "vitest run",', '+    "serve": "python -m http.server"',
+      '+    "lint": "eslint . --ignore-path .gitignore",', '+    "ci": "npm ci --ignore-scripts",', '+    "release": "git commit -m release",', '+    "health": "curl -k https://example.invalid"'],
     'pyproject.toml': ['+dependencies = ["requests>=2.31", "pathspec"]', '+    "ignore-me==1.0",', '+    "gitignore-parser~=0.1",', '+[tool.pytest.ini_options]'],
-    'tox.ini': ['+commands = python -m pytest', '+deps = -rrequirements.txt', '+    python3 -m pytest {posargs}'],
+    'tox.ini': ['+commands = python -m pytest', '+deps = -rrequirements.txt', '+    python3 -m pytest {posargs}', '+commands = coverage run -m pytest', '+    py -3 -m pytest', '+    pip install --ignore-installed x'],
     'setup.cfg': ['+install_requires = requests', '+    pathspec'],
   };
   for (const [file, added] of Object.entries(lines)) assert.deepEqual(reasons(diff(file, added)), [], file);
