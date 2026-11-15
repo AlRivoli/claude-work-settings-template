@@ -189,7 +189,7 @@ test('structure: every asset apply-layer names exists', () => {
 
 test('structure: audit, setup and verify start only by hand; learn may be used by the model', () => {
   const front = (skill) => fs.readFileSync(path.join(PLUGIN, 'skills', skill, 'SKILL.md'), 'utf8').split('---')[1];
-  for (const skill of ['audit', 'setup']) assert.match(front(skill), /^disable-model-invocation: true$/m, skill);
+  for (const skill of ['audit', 'setup', 'verify']) assert.match(front(skill), /^disable-model-invocation: true$/m, skill);
   assert.doesNotMatch(front('learn'), /disable-model-invocation/);
   const reviewer = fs.readFileSync(path.join(ASSETS, 'claude', 'agents', 'adversarial-reviewer.md'), 'utf8').split('---')[1];
   assert.match(reviewer, /^tools: Read, Grep, Glob$/m, 'the reviewer must not have write tools');
@@ -207,7 +207,7 @@ test('structure: the commands the skills name exist in the plugin', () => {
   const skills = fs.readdirSync(path.join(PLUGIN, 'skills'));
   for (const file of pluginFiles().filter((f) => /\.(md|mjs)$/.test(f))) {
     for (const [, name] of fs.readFileSync(file, 'utf8').matchAll(/\/agent-harness:([a-z-]+)/g)) {
-      assert.ok(skills.includes(name) || name === 'verify', `${path.relative(PLUGIN, file)} names /agent-harness:${name}`);
+      assert.ok(skills.includes(name), `${path.relative(PLUGIN, file)} names /agent-harness:${name}`);
     }
   }
 });

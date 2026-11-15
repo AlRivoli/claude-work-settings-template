@@ -1,0 +1,308 @@
+// verify.mjs (S1-S11) on a repo adapted with apply-layer: all PASS when clean, FAIL on each sabotage the spec
+// lists, and the repo left as it was. One adapted repo is built once and copied for every case.
+import assert from 'node:assert/strict';
+import { execFile, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { APPLY_LAYER, PLUGIN, git, write } from './helpers.mjs';
+
+const VERIFY = path.join(PLUGIN, 'skills', 'verify', 'scripts', 'verify.mjs');
+const temps = [];
+const mkTemp = (prefix) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  temps.push(dir);
+  return dir;
+};
+after(() => {
+  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// A home without settings, so the user's own ~/.claude never leaks into a result.
+let home;
+const env = (extra = {}) => {
+  const out = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(HARNESS_NO_STOP_CHECK|CLAUDE_CONFIG_DIR)$/i.test(k)));
+  return { ...out, HOME: home, USERPROFILE: home, GIT_TERMINAL_PROMPT: '0', ...extra };
+};
+
+/** Runs verify asynchronously (so cases can run side by side), stdin closed, with a timeout. */
+function verify(repo, extraEnv) {
+  return new Promise((resolve) => {
+    const child = execFile(process.execPath, [VERIFY, '--repo', repo], { env: env(extraEnv), timeout: 300_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+      resolve({ status: error ? (typeof error.code === 'number' ? error.code : null) : 0, stdout, stderr });
+    });
+    child.stdin.end();
+  });
+}
+
+/** "S4" -> "PASS" | "WARN" | "FAIL", from the report. */
+const layers = (stdout) => Object.fromEntries([...stdout.matchAll(/^(S\d+)\s+(PASS|WARN|FAIL)\b/gm)].map((m) => [m[1], m[2]]));
+
+const apply = (repo, n) => spawnSync(process.execPath, [APPLY_LAYER, String(n), '--repo', repo], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
+
+const AGENTS = `# AGENTS.md
+
+Progetto di prova per agent-harness verify.
+
+## Come leggere il repo
+
+1. Questo file.
+2. [README.md](README.md): cosa fa il progetto.
+
+## Limiti di autonomia
+
+**Da solo:** leggere e cambiare codice e test. **Con conferma:** dipendenze. **Mai:** push forzati.
+
+**Run non presidiata:** la proposta va in [docs/proposte.md](docs/proposte.md).
+`;
+
+/** A repo just adapted by setup, plus the human steps: AGENTS.md filled, a per-file check, a green check, the pre-commit on. */
+function buildAdapted() {
+  const repo = mkTemp('agent-harness-verify-fixture-');
+  git(repo, 'init', '-q', '-b', 'main');
+  write(repo, 'package.json', JSON.stringify({ name: 'demo', private: true, scripts: { test: 'node --test' } }, null, 2));
+  write(repo, 'README.md', '# demo\n');
+  write(repo, 'docs/proposte.md', '# Proposte\n');
+  write(repo, 'test/ok.test.mjs', "import { test } from 'node:test';\ntest('ok', () => {});\n");
+  write(repo, 'tools/lint.cjs', "if (require('node:fs').readFileSync(process.argv[2], 'utf8').includes('LINT_ERROR')) process.exitCode = 1;\n");
+  write(repo, '.github/.keep', '');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'init');
+  git(repo, 'switch', '-q', '-c', 'harness/setup');
+  for (let n = 1; n <= 11; n += 1) {
+    const r = apply(repo, n);
+    assert.equal(r.status, 0, `S${n}: ${r.stderr}`);
+    if (n === 1) {
+      write(repo, 'AGENTS.md', `${AGENTS}`);
+      git(repo, 'add', 'AGENTS.md');
+    }
+    if (n === 2) {
+      const configFile = path.join(repo, '.claude', 'harness.json');
+      const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+      config.fileChecks = [{ name: 'lint', extensions: ['.mjs', '.ts'], check: ['node', 'tools/lint.cjs', '{file}'] }];
+      fs.writeFileSync(configFile, `${JSON.stringify(config, null, 2)}\n`);
+      git(repo, 'add', '.claude/harness.json');
+    }
+    assert.equal(git(repo, 'commit', '-q', '-m', `layer ${n}`).status, 0, `S${n} commit`);
+  }
+  git(repo, 'config', 'core.hooksPath', '.githooks');
+  return repo;
+}
+
+let fixture;
+/** A fresh copy of the adapted repo, to sabotage. */
+function copy() {
+  const dir = path.join(mkTemp('agent-harness-verify-case-'), 'repo');
+  fs.cpSync(fixture, dir, { recursive: true });
+  return dir;
+}
+const commitAll = (repo) => {
+  git(repo, 'add', '-A');
+  assert.equal(git(repo, 'commit', '-q', '--no-verify', '-m', 'sabotage').status, 0);
+};
+const edit = (repo, rel, change) => {
+  const file = path.join(repo, ...rel.split('/'));
+  const before = fs.readFileSync(file, 'utf8');
+  const next = change(before);
+  assert.notEqual(next, before, `the sabotage did not change ${rel}`);
+  fs.writeFileSync(file, next);
+};
+const editJson = (repo, rel, change) => edit(repo, rel, (text) => `${JSON.stringify(change(JSON.parse(text)), null, 2)}\n`);
+
+/** Verify fails on `layer` and only there (other layers stay PASS). */
+async function expectOnly(repo, layer, extraEnv) {
+  const r = await verify(repo, extraEnv);
+  const seen = layers(r.stdout);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(seen[layer], 'FAIL', r.stdout);
+  for (const [name, status] of Object.entries(seen)) if (name !== layer) assert.equal(status, 'PASS', `${name} in\n${r.stdout}`);
+  return r;
+}
+
+before(() => {
+  home = mkTemp('agent-harness-verify-home-');
+  fixture = buildAdapted();
+});
+
+describe('verify', { concurrency: 4 }, () => {
+  it('a freshly adapted repo passes every layer and is left identical', async () => {
+    const status = git(fixture, 'status', '--porcelain', '--untracked-files=all').stdout;
+    const r = await verify(fixture);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const seen = layers(r.stdout);
+    assert.deepEqual(Object.keys(seen), Array.from({ length: 11 }, (_, i) => `S${i + 1}`));
+    for (const [name, value] of Object.entries(seen)) assert.equal(value, 'PASS', `${name}\n${r.stdout}`);
+    assert.match(r.stdout, /^INFO {2}hook globale delle regole: non trovato/m);
+    assert.match(r.stdout, /Esito: 11 PASS · 0 WARN · 0 FAIL/);
+    assert.equal(git(fixture, 'status', '--porcelain', '--untracked-files=all').stdout, status, 'verify changed the repo');
+    assert.ok(!r.stdout.includes(fixture) && !r.stdout.includes(os.tmpdir()), 'an absolute path in the report');
+  });
+
+  it('FAIL: a protected file is writable (guard not registered for writes)', async () => {
+    const repo = copy();
+    editJson(repo, '.claude/settings.json', (s) => ({ ...s, hooks: { ...s.hooks, PreToolUse: s.hooks.PreToolUse.filter((e) => e.matcher !== 'Edit|Write|MultiEdit|NotebookEdit') } }));
+    commitAll(repo);
+    await expectOnly(repo, 'S4');
+  });
+
+  it('FAIL: an alias of a protected path is not denied', async () => {
+    const repo = copy();
+    edit(repo, '.claude/hooks/lib.mjs', (t) => t.replace("if (target.forms.some((f) => f.split('/').includes('.git'))) return", 'if (false) return'));
+    commitAll(repo);
+    const r = await expectOnly(repo, 'S4');
+    assert.match(r.stdout, /alias "\.git/);
+  });
+
+  it('FAIL: a weakened test is not seen', async () => {
+    const repo = copy();
+    edit(repo, '.claude/hooks/weakening.mjs', (t) => t.replace('export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {', '$&\n  return [];'));
+    commitAll(repo);
+    const r = await verify(repo);
+    assert.equal(r.status, 1);
+    assert.equal(layers(r.stdout).S6, 'FAIL', r.stdout);
+    assert.equal(layers(r.stdout).S10, 'FAIL', r.stdout);
+    assert.match(r.stdout, /marcatore di skip aggiunto non blocca/);
+  });
+
+  it('FAIL: the Stop lets a red check through', async () => {
+    const repo = copy();
+    edit(repo, '.claude/hooks/stop-check.mjs', (t) => t.replace('if (run.status !== 0) {', 'if (false) {'));
+    commitAll(repo);
+    const r = await expectOnly(repo, 'S6');
+    assert.match(r.stdout, /check rosso: lo Stop lascia chiudere il turno/);
+  });
+
+  it('FAIL: an action not pinned to a SHA', async () => {
+    const repo = copy();
+    edit(repo, '.github/workflows/harness.yml', (t) => t.replace(/actions\/checkout@[0-9a-f]{40}/, 'actions/checkout@v4'));
+    commitAll(repo);
+    const r = await expectOnly(repo, 'S9');
+    assert.match(r.stdout, /actions\/checkout@v4/);
+  });
+
+  it('FAIL: .env readable', async () => {
+    const repo = copy();
+    editJson(repo, '.claude/settings.json', (s) => ({ ...s, permissions: { ...s.permissions, deny: s.permissions.deny.filter((r) => r !== 'Read(./.env)') } }));
+    commitAll(repo);
+    const r = await expectOnly(repo, 'S7');
+    assert.match(r.stdout, /Read\(\.\/\.env\)/);
+  });
+
+  it('FAIL: .env.example denied', async () => {
+    const repo = copy();
+    editJson(repo, '.claude/settings.json', (s) => ({ ...s, permissions: { ...s.permissions, deny: [...s.permissions.deny, 'Read(./.env.*)'] } }));
+    commitAll(repo);
+    await expectOnly(repo, 'S7');
+  });
+
+  it('FAIL: hooks switched off in the local or the project settings; WARN in the user settings', async () => {
+    const local = copy();
+    write(local, '.claude/settings.local.json', '{ "disableAllHooks": true }\n');
+    const r = await verify(local);
+    assert.equal(r.status, 1);
+    for (const n of ['S4', 'S5', 'S6', 'S7']) assert.equal(layers(r.stdout)[n], 'FAIL', r.stdout);
+    assert.match(r.stdout, /settings\.local\.json ha "disableAllHooks": true/);
+
+    const project = copy();
+    editJson(project, '.claude/settings.json', (s) => ({ ...s, disableAllHooks: true }));
+    commitAll(project);
+    assert.equal(layers((await verify(project)).stdout).S4, 'FAIL');
+
+    const userHome = mkTemp('agent-harness-verify-home-');
+    write(userHome, '.claude/settings.json', '{ "disableAllHooks": true, "env": { "HARNESS_NO_STOP_CHECK": "1" } }\n');
+    const user = await verify(fixture, { HOME: userHome, USERPROFILE: userHome });
+    assert.equal(user.status, 0, user.stdout);
+    assert.equal(layers(user.stdout).S4, 'WARN');
+    assert.match(user.stdout, /HARNESS_NO_STOP_CHECK/);
+    assert.doesNotMatch(user.stdout, /"1"/);
+  });
+
+  it('FAIL: a malformed line in the harness log, or a rule that is not a file', async () => {
+    const repo = copy();
+    edit(repo, 'docs/harness-log.md', (t) => `${t}- 2026-11-14 qualcosa senza i separatori\n- 2026-11-14 · import nel posto sbagliato · causa: regola lontana · layer: regola .claude/rules/manca.md\n`);
+    commitAll(repo);
+    const r = await expectOnly(repo, 'S11');
+    assert.match(r.stdout, /2 righe non valide/);
+    assert.match(r.stdout, /manca\.md": non è un file del repo/);
+  });
+
+  it('S11: a rule file with paths that find tracked files passes', async () => {
+    const repo = copy();
+    write(repo, '.claude/rules/test.md', '---\npaths:\n  - "test/**/*.mjs"\n---\nI test usano node:test.\n');
+    edit(repo, 'docs/harness-log.md', (t) => `${t}- 2026-11-14 · test con vitest · causa: regola non scritta · layer: regola .claude/rules/test.md\n`);
+    commitAll(repo);
+    const r = await verify(repo);
+    assert.equal(layers(r.stdout).S11, 'PASS', r.stdout);
+  });
+
+  it('FAIL: the hook command in settings is not the fixed literal', async () => {
+    const repo = copy();
+    edit(repo, '.claude/settings.json', (t) => t.replace('node \\"$CLAUDE_PROJECT_DIR/.claude/hooks/file-check.mjs\\"', 'node .claude/hooks/file-check.mjs'));
+    commitAll(repo);
+    const r = await expectOnly(repo, 'S5');
+    assert.match(r.stdout, /diverso dal letterale fisso/);
+  });
+
+  it('FAIL: the pre-commit lets a secret through; not installed is FAIL, WARN in a linked worktree', async () => {
+    const leaky = copy();
+    write(leaky, '.claude/hooks/pre-commit.mjs', '// sabotaged\n');
+    commitAll(leaky);
+    const r = await expectOnly(leaky, 'S8');
+    assert.match(r.stdout, /segreto sintetico è passato/);
+
+    const off = copy();
+    git(off, 'config', '--unset', 'core.hooksPath');
+    assert.match((await expectOnly(off, 'S8')).stdout, /core\.hooksPath \.githooks/);
+
+    const linked = path.join(mkTemp('agent-harness-verify-wt-'), 'wt');
+    assert.equal(git(off, 'worktree', 'add', '-q', linked).status, 0);
+    const wt = await verify(linked);
+    assert.equal(layers(wt.stdout).S8, 'WARN', wt.stdout);
+  });
+
+  it('S1: a long AGENTS.md, a dead link, a missing block or a missing import fail', async () => {
+    const repo = copy();
+    edit(repo, 'AGENTS.md', (t) => t.replace('## Limiti di autonomia', '## Limiti').concat('[x](docs/manca.md)\n', 'riga\n'.repeat(150)));
+    edit(repo, 'CLAUDE.md', () => '# niente import\n');
+    commitAll(repo);
+    const r = await expectOnly(repo, 'S1');
+    assert.match(r.stdout, /righe: al massimo 150/);
+    assert.match(r.stdout, /docs\/manca\.md/);
+    assert.match(r.stdout, /Limiti di autonomia/);
+    assert.match(r.stdout, /@AGENTS\.md/);
+  });
+
+  it('S9 GitLab: an image without digest fails; a digest pinned more than 90 days ago warns', async () => {
+    const repo = copy();
+    const sha = 'a'.repeat(64);
+    write(repo, '.gitlab-ci.yml', `check:\n  # node · pinned: 2020-01-01\n  image: node:22@sha256:${sha}\n  script:\n    - node scripts/check.mjs\n`);
+    commitAll(repo);
+    const old = await verify(repo);
+    assert.equal(layers(old.stdout).S9, 'WARN', old.stdout);
+    assert.match(old.stdout, /fissato il 2020-01-01/);
+    edit(repo, '.gitlab-ci.yml', (t) => t.replace(`@sha256:${sha}`, ''));
+    commitAll(repo);
+    const loose = await verify(repo);
+    assert.equal(layers(loose.stdout).S9, 'FAIL', loose.stdout);
+  });
+
+  it('WARN: HARNESS_NO_STOP_CHECK in the environment', async () => {
+    const r = await verify(fixture, { HARNESS_NO_STOP_CHECK: '1' });
+    assert.equal(layers(r.stdout).S6, 'WARN', r.stdout);
+  });
+
+  it('INFO: the global rules hook is recognised from its path in the user settings', async () => {
+    const userHome = mkTemp('agent-harness-verify-home-');
+    write(userHome, '.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'py -3 ~/.claude/hooks/regole.py' }] }] } }));
+    const r = await verify(fixture, { HOME: userHome, USERPROFILE: userHome });
+    assert.match(r.stdout, /^INFO {2}hook globale delle regole: registrato/m);
+    assert.doesNotMatch(r.stdout, /regole\.py/);
+  });
+
+  it('exits 2 outside a git repo', async () => {
+    const r = await verify(mkTemp('agent-harness-verify-nogit-'));
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /Non è un repo git/);
+  });
+});

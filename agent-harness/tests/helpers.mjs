@@ -25,6 +25,10 @@ export function git(cwd, ...args) {
   return spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], {
     cwd,
     encoding: 'utf8',
+    // A test never waits on a person or a pipe: stdin closed, no credential prompt, a timeout.
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    timeout: 120_000,
   });
 }
 

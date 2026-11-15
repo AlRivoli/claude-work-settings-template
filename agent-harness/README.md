@@ -6,7 +6,7 @@ Plugin di Claude Code che prepara un repo perché un agente ci lavori senza fare
 | --- | --- | --- |
 | `/agent-harness:audit` | Risponde alle 46 domande della checklist AINE e alle estensioni E1–E7, scrive `AI-READINESS.md` e `.claude/harness-status.json` | solo l'umano |
 | `/agent-harness:setup [N…]` | Applica gli strati S1–S11, un commit per strato su un ramo non `main` | solo l'umano |
-| `/agent-harness:verify` | Prova che ogni strato ferma davvero l'errore (Task 4, non ancora qui) | solo l'umano |
+| `/agent-harness:verify` | Prova che ogni strato ferma davvero l'errore: una riga PASS, WARN o FAIL per strato, prove in una copia temporanea, repo invariato | solo l'umano |
 | `/agent-harness:learn` | Trasforma un errore corretto in una riga del registro, poi in una regola o in un check, sempre dopo un sì | l'umano o il modello |
 
 Gli strati e i loro file sono in [skills/setup/references/layers.md](skills/setup/references/layers.md).
