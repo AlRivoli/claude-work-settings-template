@@ -45,7 +45,7 @@ argument-hint: "[numeri degli strati, es. 1 2 3; vuoto = propone quelli mancanti
    | S1 | Compila i `{{…}}` di `AGENTS.md` con fatti del repo: l'ordine di lettura con file che esistono, i comandi presi dal manifest, la tabella delle cartelle da `git ls-files`, dove lasciare le proposte. Resta sotto le 150 righe. Poi `git add AGENTS.md`. |
    | S2 | Mostra `.claude/harness.json` all'umano: profili, CI, check sul file, file protetti. Se vuole cambiarlo, lo cambia lui. |
    | S3 | Mostra i passi generati e le note `!`. Con il repo fidato, lancia il check una volta e riporta l'esito: se è rosso, dillo, ma non correggere il progetto. |
-   | S9 | Mostra la riga d'installazione delle dipendenze e le note. |
+   | S9 | Mostra la riga d'installazione delle dipendenze e le note. In `CODEOWNERS` resta `@OWNER`: chiedi all'umano chi metterci. |
 
 4. **Committa** con il messaggio stampato: `git commit -m "<messaggio>"`. Se lo script dice «nessuna modifica», non c'è niente da committare.
 5. **Alla fine** riporta:
@@ -53,5 +53,6 @@ argument-hint: "[numeri degli strati, es. 1 2 3; vuoto = propone quelli mancanti
    - gli strati saltati e il perché;
    - i passi che restano all'umano:
      - S8: `git config core.hooksPath .githooks`;
+     - S9: sostituire `@OWNER` in `CODEOWNERS`, proteggere il ramo principale e richiedere la revisione dei code owner;
      - S4–S7: gli hook valgono dalla prossima sessione o dopo averli rivisti in `/hooks`;
      - controllare tutto con `/agent-harness:verify`.

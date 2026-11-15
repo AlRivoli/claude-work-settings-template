@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOOK_TIMEOUT_S, resolveProgram, validateConfig } from '../assets/claude/hooks/lib.mjs';
+import { HOOK_TIMEOUT_S, expandBraces, protectionRules, resolveProgram, validateConfig } from '../assets/claude/hooks/lib.mjs';
 
 const ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
 const asset = (rel) => fs.readFileSync(path.join(ASSETS, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -210,6 +210,13 @@ function dependabot(config) {
   return asset('ci/github/dependabot.yml').replace('{{ECOSYSTEMS}}\n', ecosystems.length ? `${ecosystems.join('\n')}\n` : '');
 }
 
+// CODEOWNERS lines for every protected glob. CODEOWNERS has no braces, so each alternative gets its own line; a
+// root-relative glob is anchored with "/", a glob that starts with "**/" already matches at any depth.
+function codeowners(config) {
+  const patterns = new Set(protectionRules(config).flatMap((r) => expandBraces(r.glob)).map((g) => (g.startsWith('**/') ? g : `/${g}`)));
+  return asset('ci/CODEOWNERS').replace('{{RULES}}', [...patterns].map((p) => `${p} @OWNER`).join('\n'));
+}
+
 const IMAGES = {
   node: ['node 22 on Debian bookworm, with git · pinned: 2026-11-14', 'node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb'],
   python: ['python 3.12 slim on Debian bookworm · pinned: 2026-11-14', 'python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df'],
@@ -305,8 +312,8 @@ function plan(layer, ctx) {
       if (!config.check.argv.every((a) => /^[\w./-]+$/.test(a))) throw new Refusal('check.argv contiene caratteri che la CI non può scrivere così come sono: scrivi la CI a mano.');
       if (config.ci.length === 0) throw new Refusal('harness.json ha "ci": []. Indica --ci github o gitlab allo strato 2, o correggi "ci" a mano.');
       const files = [LIB, WEAKENING];
-      if (config.ci.includes('github')) files.push(keep('.github/workflows/harness.yml', () => githubWorkflow(ctx.facts, config)), keep('.github/dependabot.yml', () => dependabot(config)));
-      if (config.ci.includes('gitlab')) files.push(keep('.gitlab-ci.yml', () => gitlabCi(ctx.facts, config)));
+      if (config.ci.includes('github')) files.push(keep('.github/workflows/harness.yml', () => githubWorkflow(ctx.facts, config)), keep('.github/dependabot.yml', () => dependabot(config)), keep('.github/CODEOWNERS', () => codeowners(config)));
+      if (config.ci.includes('gitlab')) files.push(keep('.gitlab-ci.yml', () => gitlabCi(ctx.facts, config)), keep('.gitlab/CODEOWNERS', () => codeowners(config)));
       return files;
     }
     case 10:

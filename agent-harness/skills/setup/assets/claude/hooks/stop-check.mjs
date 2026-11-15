@@ -9,7 +9,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ConfigError, ROOT, allowedPrograms, canonical, committedFiles, failedSteps, fence, globMatch, hookDeadline, loadConfig, protectionRules, readHookInput, runProgram, sanitize, stopCounterDir, timeLeft } from './lib.mjs';
+import { ConfigError, ROOT, allowedPrograms, canonical, committedFiles, failedSteps, fence, globMatch, hookDeadline, loadConfig, protectionRules, readHookInput, runProgram, sanitize, STATUS_FILE, stopCounterDir, timeLeft } from './lib.mjs';
 import { workingTreeFindings, formatFinding } from './weakening.mjs';
 
 // git and the check share one budget that ends before the hook timeout in settings.json: a check that runs out of
@@ -17,8 +17,6 @@ import { workingTreeFindings, formatFinding } from './weakening.mjs';
 const DEADLINE = hookDeadline('stop');
 const GIT_CAP_MS = 60_000;
 const NOT_YOURS = 'Non annullare modifiche che non hai fatto tu: fermati e chiedi all\'umano.';
-// Written on purpose by the audit script, through Bash: not a sign of tampering.
-const STATUS_FILE = '.claude/harness-status.json';
 
 const say = (text) => process.stderr.write(`${sanitize(text)}\n`);
 

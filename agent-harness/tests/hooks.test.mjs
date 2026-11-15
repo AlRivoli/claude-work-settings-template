@@ -18,7 +18,7 @@ test('guard: every built-in protection denies a write, with the reason', (t) => 
   const repo = makeRepo(t);
   const protectedFiles = ['.claude/harness.json', '.claude/settings.json', '.claude/settings.local.json', '.claude/hooks/guard.mjs', '.claude/hooks/new.mjs',
     '.claude/harness-status.json', '.claude/agents/adversarial-reviewer.md', '.claude/commands/adversarial-review.md', '.github/workflows/ci.yml',
-    '.github/dependabot.yml', '.gitlab-ci.yml', '.githooks/pre-commit', '.git/config', 'scripts/check.mjs', 'tsconfig.json', 'packages/a/tsconfig.json'];
+    '.github/dependabot.yml', '.gitlab-ci.yml', '.githooks/pre-commit', '.github/CODEOWNERS', '.gitlab/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS', '.git/config', 'scripts/check.mjs', 'tsconfig.json', 'packages/a/tsconfig.json'];
   for (const file of protectedFiles) {
     for (const tool of ['Edit', 'Write', 'MultiEdit']) {
       const r = runHook(repo, 'guard.mjs', write$(tool, file));

@@ -2,10 +2,11 @@
 // matches the scan itself.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { baseFindings, scanDiff, workingTreeFindings } from '../skills/setup/assets/claude/hooks/weakening.mjs';
-import { git, makeRepo, write } from './helpers.mjs';
+import { baseFindings, protectedChanges, scanDiff, workingTreeFindings } from '../skills/setup/assets/claude/hooks/weakening.mjs';
+import { git, makeRepo, tempDir, write } from './helpers.mjs';
 
 const diff = (file, lines, start = 1) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -${start},0 +${start},${lines.length} @@\n${lines.join('\n')}\n`;
 const reasons = (d) => scanDiff(d).map((f) => `${f.file}:${f.line} ${f.severity} ${f.reason}`);
@@ -111,4 +112,49 @@ test('weakening: a real binary asset, tracked or not, neither crashes the scan n
   write(repo, 'assets/logo.png', Buffer.concat([PNG, PNG]));
   write(repo, 'assets/new.png', PNG);
   assert.deepEqual(workingTreeFindings(repo), []);
+});
+
+// ------------------------------------------------------------------------------- committed protected files (CI)
+
+const commitAll = (repo, message) => {
+  git(repo, 'add', '-A');
+  assert.equal(git(repo, 'commit', '-q', '-m', message).status, 0);
+};
+
+test('protected: an unrelated change and a new migration pass; a committed protected change is reported', (t) => {
+  const repo = makeRepo(t, { files: { 'db/migrations/0001.sql': 'a\n', '.claude/harness-status.json': '{}\n' } });
+  git(repo, 'branch', '-f', 'base-branch');
+  write(repo, 'src/app.ts', 'export const x = 2;\n');
+  write(repo, 'db/migrations/0002.sql', 'b\n');
+  write(repo, '.claude/harness-status.json', '{"x":1}\n');
+  commitAll(repo, 'feature');
+  assert.deepEqual(protectedChanges('base-branch', 'HEAD', repo), []);
+  write(repo, 'tsconfig.json', '{"compilerOptions":{"strict":false}}\n');
+  write(repo, 'db/migrations/0001.sql', 'changed\n');
+  fs.rmSync(path.join(repo, 'scripts', 'check.mjs'));
+  commitAll(repo, 'weaken');
+  assert.deepEqual(protectedChanges('base-branch', 'HEAD', repo).sort(), ['db/migrations/0001.sql', 'scripts/check.mjs', 'tsconfig.json']);
+});
+
+test('protected: run from a checkout of the base, the rules of the base judge the head (CI)', (t) => {
+  const repo = makeRepo(t);
+  git(repo, 'branch', '-f', 'base-branch');
+  const base = path.join(tempDir(t), 'base');
+  if (git(repo, 'worktree', 'add', '-q', '--detach', base, 'base-branch').status !== 0) return t.skip('git worktree not available');
+  t.after(() => git(repo, 'worktree', 'remove', '--force', base));
+  const cli = (head) => spawnSync(process.execPath, [path.join(base, '.claude', 'hooks', 'weakening.mjs'), '--protected', 'base-branch', head], { cwd: base, encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  write(repo, 'src/app.ts', 'export const x = 2;\n');
+  commitAll(repo, 'unrelated');
+  const clean = cli(git(repo, 'rev-parse', 'HEAD').stdout.trim());
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+  // The head drops the tsconfig rule from its own harness.json and weakens tsconfig in the same change.
+  const config = JSON.parse(fs.readFileSync(path.join(repo, '.claude', 'harness.json'), 'utf8'));
+  write(repo, '.claude/harness.json', JSON.stringify({ ...config, protected: [] }, null, 2));
+  write(repo, 'tsconfig.json', '{"compilerOptions":{"strict":false}}\n');
+  commitAll(repo, 'weaken');
+  const r = cli(git(repo, 'rev-parse', 'HEAD').stdout.trim());
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /^\.claude\/harness\.json$/m);
+  assert.match(r.stdout, /^tsconfig\.json$/m);
+  assert.match(r.stdout, /approv/);
 });

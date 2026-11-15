@@ -5,13 +5,16 @@
 //
 //   node .claude/hooks/weakening.mjs                 working tree and untracked files against HEAD
 //   node .claude/hooks/weakening.mjs --base <ref>    from the merge-base with <ref> to HEAD (CI gate, review)
+//   node .claude/hooks/weakening.mjs --protected <base> <head>
+//                                                    protected files changed from the merge-base to <head>, judged
+//                                                    by the rules of this copy: CI runs it from a checkout of the base
 //
-// One line per finding, "file:line · severity · reason"; exit 1 with findings, 0 without, 2 when it cannot run.
-// Time O(diff lines), space O(files in the diff).
+// One line per finding, "file:line · severity · reason" (with --protected, one path per line); exit 1 with
+// findings, 0 without, 2 when it cannot run. Time O(diff lines), space O(files in the diff).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DIFF_FLAGS, ROOT, canonical, globMatch, runProgram, sanitize, timeLeft } from './lib.mjs';
+import { DIFF_FLAGS, ROOT, STATUS_FILE, canonical, globMatch, loadConfig, protectionRules, runProgram, sanitize, timeLeft } from './lib.mjs';
 
 // Harness files name the very markers they look for, and prose (an audit report, the harness log) may quote them:
 // neither is scanned.
@@ -126,15 +129,40 @@ export function workingTreeFindings(root = ROOT, deadline = Infinity) {
   return scanDiff(r.output + untrackedAsDiff(root, deadline));
 }
 
-/** Findings from the merge-base of `base` and HEAD up to HEAD. Throws when git cannot answer. */
-export function baseFindings(base, root = ROOT) {
-  if (!/^[\w./@{}~^][\w./@{}~^-]*$/.test(base)) throw new Error('invalid base ref');
-  const mb = git(root, ['merge-base', base, 'HEAD']);
+/** The merge-base of two refs. Refs never read as options. Throws when git cannot answer. */
+function mergeBase(base, head, root) {
+  for (const ref of [base, head]) if (!/^[\w./@{}~^][\w./@{}~^-]*$/.test(ref)) throw new Error('invalid ref');
+  const mb = git(root, ['merge-base', base, head]);
   const sha = mb.output.trim();
   if (mb.status !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) throw new Error('no merge-base');
+  return sha;
+}
+
+/** Findings from the merge-base of `base` and HEAD up to HEAD. Throws when git cannot answer. */
+export function baseFindings(base, root = ROOT) {
+  const sha = mergeBase(base, 'HEAD', root);
   const r = git(root, ['diff', sha, 'HEAD', ...DIFF_FLAGS]);
   if (r.status !== 0) throw new Error('git diff failed');
   return scanDiff(r.output);
+}
+
+/**
+ * Protected files changed, added or deleted from the merge-base of `base` and `head` up to `head`, judged by the
+ * rules of the harness.json and lib.mjs in `root`. In CI `root` is a checkout of the base branch, so the change
+ * under review cannot loosen the rules that judge it. Throws when git or the configuration cannot answer.
+ */
+export function protectedChanges(base, head, root = ROOT) {
+  const sha = mergeBase(base, head, root);
+  const rules = protectionRules(loadConfig(root));
+  const changed = git(root, ['diff', '--name-only', '-z', '--no-renames', sha, head]);
+  const atBase = git(root, ['ls-tree', '-r', '-z', '--name-only', sha]);
+  if (changed.status !== 0 || atBase.status !== 0) throw new Error('git diff failed');
+  const committed = new Set(atBase.output.split('\0').filter(Boolean).map(canonical));
+  return changed.output.split('\0').filter(Boolean).filter((rel) => {
+    const form = canonical(rel);
+    // A new migration is fine; changing one the base already has is not.
+    return form !== STATUS_FILE && rules.some((r) => globMatch(r.glob, form) && (!r.onlyIfCommitted || committed.has(form)));
+  });
 }
 
 export const formatFinding = (f) => sanitize(`${f.file}:${f.line} · ${f.severity} · ${f.reason}`);
@@ -142,13 +170,21 @@ export const formatFinding = (f) => sanitize(`${f.file}:${f.line} · ${f.severit
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   try {
+    if (args.length === 3 && args[0] === '--protected') {
+      const files = protectedChanges(args[1], args[2]);
+      for (const f of files) console.log(sanitize(f));
+      console.log(files.length === 0
+        ? 'weakening: nessun file protetto cambiato rispetto alla base'
+        : `weakening: ${files.length} file protetti cambiati rispetto alla base. Il job fallisce di proposito: un cambio a questi file lo approva una persona (revisione dei code owner) prima del merge, non la pipeline.`);
+      process.exit(files.length === 0 ? 0 : 1);
+    }
     if (args.length !== 0 && !(args.length === 2 && args[0] === '--base')) throw new Error('usage');
     const findings = args.length === 2 ? baseFindings(args[1]) : workingTreeFindings();
     for (const f of findings) console.log(formatFinding(f));
     console.log(findings.length === 0 ? 'weakening: nessun indebolimento trovato' : `weakening: ${findings.length} indebolimenti`);
     process.exit(findings.length === 0 ? 0 : 1);
   } catch (error) {
-    console.error(error.message === 'usage' ? 'Uso: weakening.mjs [--base <ref>]' : `weakening: non posso confrontare (${error.message}). Serve un repo git con HEAD e, con --base, la storia completa (fetch-depth: 0).`);
+    console.error(error.message === 'usage' ? 'Uso: weakening.mjs [--base <ref> | --protected <base> <head>]' : `weakening: non posso confrontare (${error.message}). Serve un repo git con HEAD e, con --base o --protected, la storia completa (fetch-depth: 0).`);
     process.exit(2);
   }
 }

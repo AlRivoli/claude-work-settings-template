@@ -28,3 +28,26 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: node .claude/hooks/weakening.mjs --base "origin/$BASE_REF"
+
+  # Protected files changed by the pull request, judged by the scripts and rules of the base branch, in a job where
+  # no code of the pull request runs: the change under review cannot loosen the step that judges it. It fails on
+  # purpose when a protected file changes; the approval is the code owners' review (.github/CODEOWNERS).
+  protected-files:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Protected files against the base branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/harness-base" "origin/$BASE_REF"
+          if [ ! -f "$RUNNER_TEMP/harness-base/.claude/hooks/weakening.mjs" ]; then
+            echo "The base branch has no harness yet: nothing to compare against."
+            exit 0
+          fi
+          node "$RUNNER_TEMP/harness-base/.claude/hooks/weakening.mjs" --protected "origin/$BASE_REF" "$GITHUB_SHA"

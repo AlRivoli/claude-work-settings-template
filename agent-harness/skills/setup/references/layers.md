@@ -12,7 +12,7 @@ TODO-LAYERS-INTRO. `apply-layer.mjs <N>` lo applica; `/agent-harness:verify` lo 
 | S6 | Check allo Stop | Chiude il turno con il check rosso o un test indebolito | `.claude/hooks/stop-check.mjs`, `weakening.mjs`, hook in `settings.json` | S2, S3 |
 | S7 | Segreti negati | Legge `.env` o chiavi e le porta nel contesto | regole `deny` e hook di lettura in `settings.json`, `guard.mjs` | — |
 | S8 | Pre-commit | Committa file rotti o un segreto | `.githooks/pre-commit`, `.claude/hooks/pre-commit.mjs` | S2 |
-| S9 | CI | Un merge passa senza il check, o entra un'action compromessa | `.github/workflows/harness.yml` e `.github/dependabot.yml`, oppure `.gitlab-ci.yml` | S2, S3 |
+| S9 | CI | Un merge passa senza il check, cambia un file protetto con un commit, o entra un'action compromessa | `.github/workflows/harness.yml`, `.github/dependabot.yml` e `.github/CODEOWNERS`, oppure `.gitlab-ci.yml` e `.gitlab/CODEOWNERS` | S2, S3 |
 | S10 | Revisore avversariale | Indebolisce un test o spegne un controllo in modo sottile | `.claude/agents/adversarial-reviewer.md`, `.claude/commands/adversarial-review.md`, `weakening.mjs` | — |
 | S11 | Ciclo di apprendimento | Ripete lo stesso errore | `docs/harness-log.md`, sezione «Quando sbagli» in `AGENTS.md` | S1 |
 
@@ -20,7 +20,7 @@ TODO-LAYERS-INTRO. `apply-layer.mjs <N>` lo applica; `/agent-harness:verify` lo 
 
 - **S1.** Il modello è un punto di partenza: ogni `{{…}}` diventa un fatto del repo. I blocchi «Come leggere il repo» e «Limiti di autonomia» restano.
 - **S2.** Il profilo si deduce da `package.json` e dai file Python; un repo misto li ha entrambi. Restano solo i check sul file degli strumenti che il repo dichiara.
-  - Alcune protezioni la configurazione non le può togliere: `harness.json`, i settings, gli hook, lo stato dell'audit, il revisore, la CI, `.githooks/`, `.git`, ogni `.gitattributes`, `node_modules/`, `.venv/` e il file del check.
+  - Alcune protezioni la configurazione non le può togliere: `harness.json`, i settings, gli hook, lo stato dell'audit, il revisore, la CI, i `CODEOWNERS`, `.githooks/`, `.git`, ogni `.gitattributes`, `node_modules/`, `.venv/` e il file del check.
 - **S3.** I passi si scelgono dalle dipendenze dichiarate. Un passo che non parte rende rosso il check.
   - Output: verde, una riga; rosso, un marcatore `::check::` e l'output per ogni passo fallito, poi il riepilogo.
 - **S4–S7.** Gli hook sono script Node senza dipendenze, lanciati da un comando fisso in `settings.json`.
@@ -35,5 +35,8 @@ TODO-LAYERS-INTRO. `apply-layer.mjs <N>` lo applica; `/agent-harness:verify` lo 
   - GitHub: action fissate per SHA con la versione in commento, `permissions: contents: read`, nessun segreto; Dependabot aggiorna i pin.
   - GitLab: immagini fissate per digest, con la data accanto al pin, aggiornate a mano.
   - Il gate sugli indebolimenti gira contro il merge-base.
+  - Il job `protected-files` prende script e regole dal ramo base e non esegue codice della PR. Se la PR cambia un file protetto, anche con un commit fatto da Bash, fallisce apposta: quel cambio lo approva una persona.
+  - `CODEOWNERS` elenca i file protetti con il segnaposto `@OWNER`: sostituiscilo con una persona o un team.
+  - Passo umano, il plugin non può farlo: proteggi il ramo principale e richiedi la revisione dei code owner (GitLab: approvazione dei code owner, piano Premium). Senza, `CODEOWNERS` non blocca niente.
 - **S10.** `/adversarial-review` lancia prima il passo deterministico, poi un subagent che ha solo Read, Grep e Glob.
 - **S11.** La procedura è `/agent-harness:learn`.

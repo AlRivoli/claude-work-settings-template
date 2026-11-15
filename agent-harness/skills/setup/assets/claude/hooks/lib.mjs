@@ -320,6 +320,9 @@ export function resolveTarget(raw, root = ROOT, cwd = root) {
   };
 }
 
+// Protected, but written on purpose by the audit script through Bash: a change to it is not a sign of tampering.
+export const STATUS_FILE = '.claude/harness-status.json';
+
 export const GIT_REASON = 'Non si scrive dentro .git: usa i comandi git.';
 
 /** True when a path, as written or as resolved, has a .git component (also .GIT. and the like). */
@@ -349,6 +352,7 @@ const BUILTIN = [
   { glob: '**/.gitattributes', reason: 'Decide come git mostra le modifiche ai file: una riga qui può nasconderle agli scanner dell\'harness. Se serve un attributo nuovo, chiedilo all\'umano.' },
   // The hooks resolve tools from here (jsBin, .venv): an edited bin file would turn every check green.
   { glob: '{node_modules,.venv}/**', reason: 'Sono dipendenze installate: non si modificano a mano. Per cambiarle reinstalla con il gestore di pacchetti.' },
+  { glob: '{CODEOWNERS,.github/CODEOWNERS,.gitlab/CODEOWNERS,docs/CODEOWNERS}', reason: 'Dice chi deve approvare un cambio ai file protetti prima del merge. Lo decide l\'umano: se ti sembra sbagliato, dillo nella risposta finale.' },
 ];
 
 /** Every protection in force: built in, the check file, then harness.json. */

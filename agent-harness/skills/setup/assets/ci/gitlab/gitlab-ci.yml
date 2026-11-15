@@ -25,3 +25,18 @@ weakening:
   script:
     - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - node .claude/hooks/weakening.mjs --base FETCH_HEAD
+
+# Protected files changed by the merge request, judged by the scripts and rules of the target branch: no code of the
+# merge request runs here, so the change under review cannot loosen the step that judges it. It fails on purpose
+# when a protected file changes; the approval is the code owners' (.gitlab/CODEOWNERS).
+protected-files:
+  # node 22 on Debian bookworm, with git · pinned: 2026-11-14
+  image: node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - BASE_SHA="$(git rev-parse FETCH_HEAD)"
+    - git worktree add --detach /tmp/harness-base "$BASE_SHA"
+    - if [ ! -f /tmp/harness-base/.claude/hooks/weakening.mjs ]; then echo "The target branch has no harness yet - nothing to compare against."; exit 0; fi
+    - node /tmp/harness-base/.claude/hooks/weakening.mjs --protected "$BASE_SHA" "$CI_COMMIT_SHA"

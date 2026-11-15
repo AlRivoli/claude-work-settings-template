@@ -54,6 +54,15 @@ test('setup: every layer is one staged change; a second run changes nothing', (t
   assert.doesNotMatch(workflow, /pull_request_target|write-all|: write/);
   assert.match(workflow, /run: npm ci/);
   assert.match(workflow, /run: node scripts\/check\.mjs/);
+  const protectedJob = workflow.slice(workflow.indexOf('  protected-files:'));
+  assert.ok(protectedJob.includes('git worktree add --detach "$RUNNER_TEMP/harness-base" "origin/$BASE_REF"'), 'the base is checked out apart');
+  assert.ok(protectedJob.includes('node "$RUNNER_TEMP/harness-base/.claude/hooks/weakening.mjs" --protected "origin/$BASE_REF" "$GITHUB_SHA"'), 'the base scripts judge the change');
+  assert.doesNotMatch(protectedJob, /run: npm|scripts\/check/, 'no code of the pull request runs in that job');
+  const owners = fs.readFileSync(path.join(repo, '.github', 'CODEOWNERS'), 'utf8');
+  for (const line of ['/.claude/harness.json @OWNER', '/.claude/hooks/** @OWNER', '/.github/CODEOWNERS @OWNER', '**/tsconfig.json @OWNER', '/scripts/check.mjs @OWNER', '**/.gitattributes @OWNER']) {
+    assert.ok(owners.split('\n').includes(line), `CODEOWNERS misses ${line}`);
+  }
+  assert.doesNotMatch(owners, /[{}]/, 'CODEOWNERS has no brace expansion');
   assert.match(fs.readFileSync(path.join(repo, 'CLAUDE.md'), 'utf8'), /^@AGENTS\.md$/m);
   assert.match(fs.readFileSync(path.join(repo, 'AGENTS.md'), 'utf8'), /## Quando sbagli[\s\S]*\/agent-harness:learn/);
 });
@@ -104,6 +113,8 @@ test('setup: a Python-only repo gets check.py and never a Node command', (t) => 
   assert.match(ci, /image: python:3\.12-slim-bookworm@sha256:[0-9a-f]{64}/);
   assert.match(ci, /python -I scripts\/check\.py/);
   assert.doesNotMatch(ci.split('\nweakening:')[0], /\bnpm\b/);
+  assert.ok(ci.includes('- node /tmp/harness-base/.claude/hooks/weakening.mjs --protected "$BASE_SHA" "$CI_COMMIT_SHA"'), 'the base scripts judge the merge request');
+  assert.match(fs.readFileSync(path.join(repo, '.gitlab', 'CODEOWNERS'), 'utf8'), /^\*\*\/conftest\.py @OWNER$/m);
   const python = ['python3', 'python', 'py'].find((p) => spawnSync(p, ['--version'], { timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] }).status === 0);
   if (python) {
     const r = spawnSync(python, ['-c', `import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())`, path.join(repo, 'scripts', 'check.py')], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
