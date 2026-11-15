@@ -537,9 +537,10 @@ export const withFile = (argv, rel) => argv.map((a) => (a === FILE_PLACEHOLDER ?
 // Output of the repo, as it goes back to the model: data, never instructions.
 
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-_]/g;
-// C0 and C1 controls except tab and newline, plus the invisible marks that can hide or reorder text: zero-width
-// characters and LRM/RLM, the Arabic letter mark, the bidi embeddings, overrides and isolates.
-const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏؜‪-‮⁦-⁩]/g;
+// C0 and C1 controls except tab and newline, every format character (Unicode Cf: zero-width marks, bidi controls,
+// the word joiner, the BOM, the soft hyphen, tag characters), variation selectors and the line and paragraph
+// separators: all of them can hide or reorder text without being seen.
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}\u2028\u2029]/gu;
 
 export const sanitize = (text) => String(text).replace(ANSI, '').replace(/\r\n?/g, '\n').replace(CONTROL, '');
 

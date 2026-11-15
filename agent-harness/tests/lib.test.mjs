@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  ConfigError, FENCE_CLOSE, FENCE_OPEN, HOOK_TIMEOUT_S, committedInHead, failedSteps, fence, globMatch, hookDeadline, protectionReason, resolveProgram, resolveTarget, runProgram, validateConfig,
+  ConfigError, FENCE_CLOSE, FENCE_OPEN, HOOK_TIMEOUT_S, committedInHead, failedSteps, fence, globMatch, hookDeadline, protectionReason, resolveProgram, resolveTarget, runProgram, sanitize, validateConfig,
 } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
 import { ASSETS, WIN, baseConfig, makeRepo, tempDir, write } from './helpers.mjs';
@@ -90,6 +90,13 @@ test('fence: a long run of angle brackets cannot rebuild a delimiter; zero-width
   assert.doesNotMatch(body, /<<<|>>>/);
   assert.doesNotMatch(body, /[\u200B-\u200F\u061C]/);
   assert.match(body, /zerowidth mark/);
+});
+
+test('sanitize: every invisible format character is stripped: tags, joiners, BOM, soft hyphen, variation selectors', () => {
+  const hidden = ['E0041', 'E0069', 'E007F', '2060', 'FEFF', '00AD', 'FE0F', 'E0100', '2028', '2029', '200B', '202E'].map((h) => String.fromCodePoint(parseInt(h, 16)));
+  const out = sanitize(`a${hidden.join('')}b`);
+  assert.equal(out, 'ab');
+  assert.equal(sanitize('\u{E0001}x\u{E0020}y'), 'xy');
 });
 
 test('failedSteps: keeps only the red steps and the summary', () => {
