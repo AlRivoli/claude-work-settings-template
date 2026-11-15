@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { stopCounterDir } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { WIN, baseConfig, git, makeRepo, runHook, sessionId, tempDir, write, write$ } from './helpers.mjs';
 
 const denied = (r) => r.status === 2 && /agent-harness/.test(r.stderr);
@@ -241,7 +242,7 @@ test('file check: a file name that looks like an option is passed as ./-name', (
 // ----------------------------------------------------------------------------------------------------- S6 stop
 
 const stop = (repo, { active = false, id = sessionId(), env = {} } = {}) => runHook(repo, 'stop-check.mjs', { session_id: id, stop_hook_active: active, hook_event_name: 'Stop' }, env);
-const counterOf = (repo, id) => path.join(os.tmpdir(), 'agent-harness-stop', `${crypto.createHash('sha256').update(`${repo}\0${id}`).digest('hex').slice(0, 32)}.json`);
+const counterOf = (repo, id, tmp = os.tmpdir()) => path.join(stopCounterDir(tmp), `${crypto.createHash('sha256').update(`${repo}\0${id}`).digest('hex').slice(0, 32)}.json`);
 
 test('stop: green and clean lets the turn end silently', (t) => {
   const repo = makeRepo(t);
@@ -390,4 +391,42 @@ test('stop: when git cannot list the changes (no commit yet), the turn is blocke
   const r = stop(repo);
   assert.equal(r.status, 2);
   assert.match(r.stderr, /file protetti e indebolimenti non controllati/);
+});
+
+test('stop: the attempt counter is never written through a link', (t) => {
+  const repo = makeRepo(t);
+  const tmp = tempDir(t, 'agent-harness-tmp-');
+  const env = { FAKE_CHECK: 'red', TMP: tmp, TEMP: tmp, TMPDIR: tmp };
+  const id = sessionId();
+  fs.mkdirSync(stopCounterDir(tmp), { recursive: true, mode: 0o700 });
+  const victim = write(tempDir(t), 'victim.txt', 'untouched\n');
+  try {
+    fs.symlinkSync(victim, counterOf(repo, id, tmp), 'file');
+  } catch (error) {
+    return t.skip(`cannot create a file link here: ${error.code}`);
+  }
+  assert.equal(stop(repo, { id, env }).status, 2);
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'untouched\n');
+});
+
+test('stop: the counter folder is per user and private; a folder that is a link or open to others is not used', { skip: WIN && 'POSIX only: the Windows temp folder is already per user' }, (t) => {
+  const repo = makeRepo(t);
+  const tmp = tempDir(t, 'agent-harness-tmp-');
+  const env = { FAKE_CHECK: 'red', TMP: tmp, TEMP: tmp, TMPDIR: tmp };
+  const dir = stopCounterDir(tmp);
+  assert.ok(path.basename(dir).endsWith(`-${process.getuid()}`));
+  const id = sessionId();
+  assert.equal(stop(repo, { id, env }).status, 2);
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  assert.ok(fs.existsSync(counterOf(repo, id, tmp)));
+  fs.rmSync(dir, { recursive: true });
+  const elsewhere = tempDir(t);
+  fs.symlinkSync(elsewhere, dir, 'dir');
+  assert.equal(stop(repo, { id: sessionId(), env }).status, 2);
+  assert.deepEqual(fs.readdirSync(elsewhere), [], 'the counter was written through a linked folder');
+  fs.unlinkSync(dir);
+  fs.mkdirSync(dir, { mode: 0o777 });
+  fs.chmodSync(dir, 0o777);
+  assert.equal(stop(repo, { id: sessionId(), env }).status, 2);
+  assert.deepEqual(fs.readdirSync(dir), [], 'the counter was written into a folder open to others');
 });

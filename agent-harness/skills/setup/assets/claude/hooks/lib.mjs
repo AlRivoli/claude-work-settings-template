@@ -3,6 +3,7 @@
 // No dependencies, no shell: every child process gets an argv and `shell: false`.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -533,6 +534,12 @@ export function failedSteps(output) {
   }
   return kept.join('\n');
 }
+
+/**
+ * The folder of the Stop attempt counters. On POSIX the temp folder is shared, so each user gets its own, named
+ * after the uid; on Windows the temp folder is already per user.
+ */
+export const stopCounterDir = (tmp = os.tmpdir()) => path.join(tmp, process.getuid ? `agent-harness-stop-${process.getuid()}` : 'agent-harness-stop');
 
 /** The JSON object a hook receives on stdin. Throws on anything else. */
 export function readHookInput() {

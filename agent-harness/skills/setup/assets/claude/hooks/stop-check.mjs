@@ -8,9 +8,8 @@
 // The counter lives outside the repo, one file per session; rewriting it can only bring the RED message forward.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { ConfigError, ROOT, allowedPrograms, canonical, committedFiles, failedSteps, fence, globMatch, hookDeadline, loadConfig, protectionRules, readHookInput, runProgram, sanitize, timeLeft } from './lib.mjs';
+import { ConfigError, ROOT, allowedPrograms, canonical, committedFiles, failedSteps, fence, globMatch, hookDeadline, loadConfig, protectionRules, readHookInput, runProgram, sanitize, stopCounterDir, timeLeft } from './lib.mjs';
 import { workingTreeFindings, formatFinding } from './weakening.mjs';
 
 // git and the check share one budget that ends before the hook timeout in settings.json: a check that runs out of
@@ -23,16 +22,40 @@ const STATUS_FILE = '.claude/harness-status.json';
 
 const say = (text) => process.stderr.write(`${sanitize(text)}\n`);
 
+// Windows has no O_NOFOLLOW: there a link in place of the counter is refused by the lstat before the open.
+const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const isLink = (file) => Boolean(fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink());
+
+/**
+ * The counter file of this session, or null when its folder cannot be trusted: it must be a real folder and, on
+ * POSIX, owned by this user and closed to others (0700). Without a counter the hook keeps blocking: the human still
+ * sees the RED check.
+ */
 function counterFile(sessionId) {
+  const dir = stopCounterDir();
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const stat = fs.lstatSync(dir);
+    if (!stat.isDirectory()) return null;
+    if (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0)) return null;
+  } catch {
+    return null;
+  }
   // session_id is hook input: hashed, so it can never shape a path.
   const key = crypto.createHash('sha256').update(`${ROOT}\0${sessionId}`).digest('hex').slice(0, 32);
-  return path.join(os.tmpdir(), 'agent-harness-stop', `${key}.json`);
+  return path.join(dir, `${key}.json`);
 }
 
 function readAttempts(file) {
   try {
-    const n = JSON.parse(fs.readFileSync(file, 'utf8')).attempts;
-    return Number.isInteger(n) && n >= 0 ? n : 0;
+    if (!file || isLink(file)) return 0;
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | NOFOLLOW);
+    try {
+      const n = JSON.parse(fs.readFileSync(fd, 'utf8')).attempts;
+      return Number.isInteger(n) && n >= 0 ? n : 0;
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     return 0;
   }
@@ -40,8 +63,13 @@ function readAttempts(file) {
 
 function writeAttempts(file, attempts) {
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ attempts }));
+    if (!file || isLink(file)) return;
+    const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | NOFOLLOW, 0o600);
+    try {
+      fs.writeSync(fd, JSON.stringify({ attempts }));
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     // Without a counter the hook keeps blocking: the human still sees the RED check.
   }
@@ -110,13 +138,13 @@ try {
 
 const file = counterFile(String(hook.session_id ?? ''));
 if (found.length === 0) {
-  fs.rmSync(file, { force: true });
+  if (file) fs.rmSync(file, { force: true });
   process.exit(0);
 }
 const max = config?.stop.maxAttempts ?? 3;
 const attempts = (hook.stop_hook_active === true ? readAttempts(file) : 0) + 1;
 if (attempts > max) {
-  fs.rmSync(file, { force: true });
+  if (file) fs.rmSync(file, { force: true });
   const message = `agent-harness: check ROSSO, mi fermo dopo ${max} tentativi. Serve un umano: lancia il check e guarda il diff.`;
   console.log(JSON.stringify({ systemMessage: message }));
   say(message);
