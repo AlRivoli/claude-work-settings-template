@@ -368,3 +368,19 @@ test('read guard: a Grep glob that can reach a secret .env file is denied, howev
     assert.ok(silent(grep(glob)), `Grep glob ${JSON.stringify(glob)} was denied`);
   }
 });
+
+test('guard: installed dependencies cannot be edited to fake a tool', (t) => {
+  const repo = makeRepo(t);
+  for (const file of ['node_modules/eslint/package.json', 'node_modules/.bin/eslint', '.venv/bin/ruff', '.venv/Scripts/ruff.exe', 'NODE_MODULES/x/y.js']) {
+    const r = runHook(repo, 'guard.mjs', write$('Write', file));
+    assert.ok(denied(r), `${file} was allowed`);
+    assert.match(r.stderr, /è protetto/);
+  }
+});
+
+test('stop: an ordinary install into ignored node_modules and .venv does not block', (t) => {
+  const repo = makeRepo(t, { files: { '.gitignore': 'node_modules/\n.venv/\n' } });
+  write(repo, 'node_modules/left-pad/index.js', 'module.exports = 1;\n');
+  write(repo, '.venv/lib/site.py', 'x = 1\n');
+  assert.ok(silent(stop(repo)));
+});

@@ -334,6 +334,8 @@ const BUILTIN = [
   { glob: '.gitlab-ci.yml', reason: 'TODO-REASON-BUILTIN-9' },
   { glob: '.githooks/**', reason: 'TODO-REASON-BUILTIN-10' },
   { glob: '**/.gitattributes', reason: 'Decide come git mostra le modifiche ai file: una riga qui può nasconderle agli scanner dell\'harness. Se serve un attributo nuovo, chiedilo all\'umano.' },
+  // The hooks resolve tools from here (jsBin, .venv): an edited bin file would turn every check green.
+  { glob: '{node_modules,.venv}/**', reason: 'Sono dipendenze installate: non si modificano a mano. Per cambiarle reinstalla con il gestore di pacchetti.' },
 ];
 
 /** Every protection in force: built in, the check file, then harness.json. */
