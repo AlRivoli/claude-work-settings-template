@@ -236,3 +236,23 @@ test('weakening --base: an ordinary new file, or a new file under a protected gl
   const r = baseCli(repo);
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });
+
+// ------------------------------------------------------------------------------- files too large for one diff
+
+const BIG = Array.from({ length: 900_000 }, (_, i) => `line ${i} of a generated file`).join('\n'); // about 24 MiB
+
+test('weakening: a diff too large for the buffer is scanned file by file; the big file becomes a finding, never a skip', (t) => {
+  const repo = makeRepo(t, { files: { 'data/big.csv': 'small\n', 'src/a.test.ts': "test('x', () => {});\n" } });
+  write(repo, 'data/big.csv', BIG);
+  write(repo, 'src/a.test.ts', `test('x', () => {});\n${'it'}.only('y', () => {});\n`);
+  const found = workingTreeFindings(repo).map((f) => `${f.file} ${f.reason}`);
+  assert.ok(found.includes(`src/a.test.ts test saltato, isolato o lasciato da fare`), found.join('\n'));
+  assert.ok(found.some((f) => /^data\/big\.csv .*troppo grande/.test(f)), found.join('\n'));
+});
+
+test('weakening: an untracked file over 1 MiB becomes a finding instead of being skipped', (t) => {
+  const repo = makeRepo(t);
+  write(repo, 'data/new-big.csv', 'x'.repeat(2 * 1024 * 1024));
+  assert.deepEqual(workingTreeFindings(repo).map((f) => f.file), ['data/new-big.csv']);
+  assert.match(workingTreeFindings(repo)[0].reason, /troppo grande/);
+});

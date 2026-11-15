@@ -15,7 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DIFF_FLAGS, GIT_SCAN_CONFIG, ROOT, STATUS_FILE, canonical, globMatch, loadConfig, protectionRules, runProgram, sanitize, timeLeft } from './lib.mjs';
+import { GIT_SCAN_CONFIG, ROOT, STATUS_FILE, canonical, globMatch, loadConfig, protectionRules, readDiff, runProgram, sanitize, timeLeft } from './lib.mjs';
 
 // Harness files name the very markers they look for, and prose (an audit report, the harness log) may quote them:
 // neither is scanned.
@@ -141,26 +141,38 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {
 const MAX_UNTRACKED_BYTES = 1024 * 1024;
 const git = (root, args, deadline = Infinity) => runProgram(['git', ...GIT_SCAN_CONFIG, ...args], { root, allowed: new Set(['git']), timeoutMs: timeLeft(deadline, 60_000) });
 
-/** A diff that adds every line of the untracked files (up to 1 MiB each). A NUL byte does not exempt a file. */
+/**
+ * A diff that adds every line of the untracked files, and the files over 1 MiB, which are reported rather than read.
+ * A NUL byte does not exempt a file.
+ */
 function untrackedAsDiff(root, deadline) {
   const r = git(root, ['ls-files', '--others', '--exclude-standard', '-z'], deadline);
   if (r.status !== 0) throw new Error('git ls-files failed');
   let diff = '';
+  const tooLarge = [];
   for (const rel of r.output.split('\0').filter(Boolean)) {
     const file = path.join(root, rel);
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (!stat?.isFile() || stat.size > MAX_UNTRACKED_BYTES) continue;
+    if (!stat?.isFile()) continue;
+    if (stat.size > MAX_UNTRACKED_BYTES) {
+      tooLarge.push(rel);
+      continue;
+    }
     const text = fs.readFileSync(file, 'utf8');
     diff += `diff --git a/${rel} b/${rel}\n+++ b/${rel}\n@@ -0,0 +1 @@\n${text.split(/\r?\n/).map((l) => `+${l}`).join('\n')}\n`;
   }
-  return diff;
+  return { diff, tooLarge };
 }
+
+/** A finding for each file no scan could read: fail closed, with the file named. Harness and prose files are not scanned anyway. */
+const unreadable = (files, exclude = HARNESS_OWNED) => files.filter((rel) => !exclude.some((g) => globMatch(g, canonical(rel))))
+  .map((file) => ({ file, line: 1, severity: 'alta', reason: 'file troppo grande per la scansione: nessun controllo automatico ha letto cosa cambia, va guardato da una persona' }));
 
 /** Findings in the working tree and the untracked files against HEAD. Throws when git cannot answer by `deadline`. */
 export function workingTreeFindings(root = ROOT, deadline = Infinity) {
-  const r = git(root, ['diff', 'HEAD', ...DIFF_FLAGS], deadline);
-  if (r.status !== 0) throw new Error('git diff failed');
-  return scanDiff(r.output + untrackedAsDiff(root, deadline));
+  const tracked = readDiff(root, ['HEAD'], deadline);
+  const untracked = untrackedAsDiff(root, deadline);
+  return [...unreadable([...tracked.tooLarge, ...untracked.tooLarge]), ...scanDiff(tracked.text + untracked.diff)];
 }
 
 /** The merge-base of two refs. Refs never read as options. Throws when git cannot answer. */
@@ -175,9 +187,8 @@ function mergeBase(base, head, root) {
 /** Findings from the merge-base of `base` and HEAD up to HEAD. Throws when git cannot answer. */
 export function baseFindings(base, root = ROOT) {
   const sha = mergeBase(base, 'HEAD', root);
-  const r = git(root, ['diff', sha, 'HEAD', ...DIFF_FLAGS]);
-  if (r.status !== 0) throw new Error('git diff failed');
-  return scanDiff(r.output);
+  const { text, tooLarge } = readDiff(root, [sha, 'HEAD']);
+  return [...unreadable(tooLarge), ...scanDiff(text)];
 }
 
 /**

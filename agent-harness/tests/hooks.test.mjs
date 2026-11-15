@@ -439,3 +439,16 @@ test('read guard: a Grep glob is judged piece by piece, split on spaces and comm
   }
   for (const glob of ['*.ts,*.js', '*.{ts,tsx} *.md', ' *.ts ', '.env.example,*.ts']) assert.ok(silent(grep(glob)), `Grep glob ${JSON.stringify(glob)} was denied`);
 });
+
+test('pre-commit: a staged diff too large for one read is scanned file by file; the big file is refused by name', (t) => {
+  const repo = makeRepo(t, { files: { 'data/big.txt': 'small\n' } });
+  write(repo, 'data/big.txt', Array.from({ length: 900_000 }, (_, i) => `line ${i} of a generated file`).join('\n'));
+  const value = ['AKIA', 'ABCDEFGHIJKLMNOP'].join('');
+  write(repo, 'src/config.ts', `export const key = "${value}";\n`);
+  git(repo, 'add', '-A');
+  const r = runHook(repo, 'pre-commit.mjs', '');
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /src\/config\.ts:1: chiave AWS/);
+  assert.match(r.stderr, /data\/big\.txt: .*troppo grande/);
+  assert.ok(!r.stderr.includes(value));
+});

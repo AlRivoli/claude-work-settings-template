@@ -465,7 +465,8 @@ export function resolveProgram(name, root = ROOT) {
 
 /**
  * Runs an argv from the allowlist with `shell: false`. Never throws.
- * Returns { status: number|null, output, missing, timedOut }; status null means it did not start or finish.
+ * Returns { status: number|null, output, missing, timedOut, code }; status null means it did not start or finish,
+ * and `code` is then the error code (ENOBUFS: the output outgrew the buffer).
  */
 export function runProgram(argv, { root = ROOT, allowed, timeoutMs = 120_000 } = {}) {
   const [name, ...args] = argv;
@@ -485,7 +486,7 @@ export function runProgram(argv, { root = ROOT, allowed, timeoutMs = 120_000 } =
   });
   if (r.error) {
     const timedOut = r.error.code === 'ETIMEDOUT';
-    return { status: null, output: timedOut ? `${name}: tempo scaduto` : `${name}: non parte (${r.error.code})`, missing: false, timedOut };
+    return { status: null, output: timedOut ? `${name}: tempo scaduto` : `${name}: non parte (${r.error.code})`, missing: false, timedOut, code: r.error.code };
   }
   return { status: r.status ?? 1, output: `${r.stdout ?? ''}${r.stderr ?? ''}`, missing: false, timedOut: false };
 }
@@ -500,6 +501,31 @@ export const DIFF_FLAGS = ['-U0', '--no-color', '--no-ext-diff', '--text', '--no
 
 /** git options, before the subcommand, for the scanners' calls: plain paths, and no prefix games from the config. */
 export const GIT_SCAN_CONFIG = ['-c', 'core.quotepath=off', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false'];
+
+/**
+ * The diff a scanner reads, and the files it could not read. `revArgs` are what follows `git diff`: "HEAD",
+ * "--cached --diff-filter=ACMR", "<sha> HEAD". One diff normally: O(1) git calls, O(diff bytes). When that output
+ * outgrows the buffer (ENOBUFS), each changed file gets its own diff: O(files) calls, paid only then. A file whose
+ * own diff still outgrows it lands in `tooLarge`, for the caller to report: it is never skipped in silence.
+ * Throws when git cannot answer for any other reason.
+ */
+export function readDiff(root, revArgs, deadline = Infinity) {
+  const diff = (args) => runProgram(['git', ...GIT_SCAN_CONFIG, 'diff', ...revArgs, ...args], { root, allowed: new Set(['git']), timeoutMs: timeLeft(deadline, 60_000) });
+  const whole = diff(DIFF_FLAGS);
+  if (whole.status === 0) return { text: whole.output, tooLarge: [] };
+  if (whole.code !== 'ENOBUFS') throw new Error('git diff failed');
+  const names = diff(['--name-only', '-z']);
+  if (names.status !== 0) throw new Error('git diff failed');
+  let text = '';
+  const tooLarge = [];
+  for (const rel of names.output.split('\0').filter(Boolean)) {
+    const one = diff([...DIFF_FLAGS, '--', `:(literal)${rel}`]);
+    if (one.status === 0) text += one.output;
+    else if (one.code === 'ENOBUFS') tooLarge.push(rel);
+    else throw new Error('git diff failed');
+  }
+  return { text, tooLarge };
+}
 
 /** A file argument never reads as an option. */
 export const fileArg = (rel) => (rel.startsWith('-') ? `./${rel}` : rel);
