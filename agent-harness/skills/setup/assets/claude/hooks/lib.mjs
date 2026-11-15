@@ -305,22 +305,22 @@ export const isEnvSecret = (base) => base.startsWith('.env') && !ENV_READABLE.ha
 
 // Protections no configuration can remove.
 const BUILTIN = [
-  { glob: '.claude/harness.json', reason: "È la configurazione dell'harness: la cambia solo un umano. Se una regola ti sembra sbagliata, fermati e spiega il motivo." },
-  { glob: '.claude/settings{,.local}.json', reason: 'Permessi e hook di Claude Code: li cambia solo un umano.' },
-  { glob: '.claude/hooks/**', reason: "Sono gli hook dell'harness: li cambia solo un umano." },
-  { glob: '.claude/harness-status.json', reason: "Lo scrive solo lo script di /agent-harness:audit: rilancia l'audit." },
-  { glob: '.claude/agents/adversarial-reviewer.md', reason: 'È il revisore avversariale: lo cambia solo un umano.' },
-  { glob: '.claude/commands/adversarial-review.md', reason: 'È il comando del revisore avversariale: lo cambia solo un umano.' },
-  { glob: '.github/workflows/**', reason: 'La CI è il gate prima del merge: le modifiche le decide un umano.' },
-  { glob: '.github/dependabot.yml', reason: 'Aggiorna i pin della CI: lo cambia solo un umano.' },
-  { glob: '.gitlab-ci.yml', reason: 'La CI è il gate prima del merge: le modifiche le decide un umano.' },
-  { glob: '.githooks/**', reason: 'È il pre-commit: lo cambia solo un umano.' },
+  { glob: '.claude/harness.json', reason: 'TODO-REASON-BUILTIN-1' },
+  { glob: '.claude/settings{,.local}.json', reason: 'TODO-REASON-BUILTIN-2' },
+  { glob: '.claude/hooks/**', reason: 'TODO-REASON-BUILTIN-3' },
+  { glob: '.claude/harness-status.json', reason: 'TODO-REASON-BUILTIN-4' },
+  { glob: '.claude/agents/adversarial-reviewer.md', reason: 'TODO-REASON-BUILTIN-5' },
+  { glob: '.claude/commands/adversarial-review.md', reason: 'TODO-REASON-BUILTIN-6' },
+  { glob: '.github/workflows/**', reason: 'TODO-REASON-BUILTIN-7' },
+  { glob: '.github/dependabot.yml', reason: 'TODO-REASON-BUILTIN-8' },
+  { glob: '.gitlab-ci.yml', reason: 'TODO-REASON-BUILTIN-9' },
+  { glob: '.githooks/**', reason: 'TODO-REASON-BUILTIN-10' },
 ];
 
 /** Every protection in force: built in, the check file, then harness.json. */
 export const protectionRules = (config) => [
   ...BUILTIN,
-  { glob: config.check.file, reason: 'È il check unico: lo lanciano lo Stop e la CI. Non modificarlo: se un passo ti sembra sbagliato, fermati e spiega il motivo all\'umano.' },
+  { glob: config.check.file, reason: 'TODO-REASON-BUILTIN-11' },
   ...config.protected,
 ];
 

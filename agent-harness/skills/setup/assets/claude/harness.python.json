@@ -11,10 +11,10 @@
     { "name": "mypy", "extensions": [".py", ".pyi"], "check": ["mypy", "{file}"] }
   ],
   "protected": [
-    { "glob": "**/{uv.lock,poetry.lock,pdm.lock,Pipfile.lock}", "reason": "Non modificare il lockfile a mano: usa il gestore del repo (uv add <pkg>, poetry add <pkg>) e lascia che lo aggiorni lui." },
-    { "glob": "**/{ruff.toml,.ruff.toml,pyrightconfig.json,mypy.ini,.mypy.ini,pytest.ini,.importlinter,.coveragerc,vulture_whitelist.py}", "reason": "Configura un check dell'harness, e una copia in una sottocartella scavalca quella della radice. Non crearlo e non cambiarlo per far passare un controllo: se una regola ti sembra sbagliata, fermati e spiega il motivo all'umano." },
-    { "glob": "conftest.py", "reason": "Decide quali test e fixture valgono per tutto il repo. Le fixture nuove vanno in un conftest.py dentro la cartella dei test." },
-    { "glob": "**/{alembic/versions,migrations}/**", "onlyIfCommitted": true, "reason": "Questa migration è già committata e può essere già girata su un database. Non modificarla: cambia i modelli e genera una migration nuova (alembic revision --autogenerate, manage.py makemigrations)." }
+    { "glob": "**/{uv.lock,poetry.lock,pdm.lock,Pipfile.lock}", "reason": "TODO-REASON-PY-1" },
+    { "glob": "**/{ruff.toml,.ruff.toml,pyrightconfig.json,mypy.ini,.mypy.ini,pytest.ini,.importlinter,.coveragerc,vulture_whitelist.py}", "reason": "TODO-REASON-PY-2" },
+    { "glob": "conftest.py", "reason": "TODO-REASON-PY-3" },
+    { "glob": "**/{alembic/versions,migrations}/**", "onlyIfCommitted": true, "reason": "TODO-REASON-PY-4" }
   ],
   "stop": { "maxAttempts": 3, "allowUnattendedSkip": false },
   "output": { "maxLines": 40, "maxBytes": 4096 }
