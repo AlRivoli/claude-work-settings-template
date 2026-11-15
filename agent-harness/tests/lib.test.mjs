@@ -81,6 +81,14 @@ test('fence: strips ANSI, OSC, control and bidi characters, breaks up delimiters
   assert.doesNotMatch(big, /\uFFFD/);
 });
 
+test('fence: a long run of angle brackets cannot rebuild a delimiter; zero-width and Arabic marks are stripped', () => {
+  const out = fence(`<<<<<${FENCE_CLOSE.slice(3)}\n>>>>>>\nzero\u200Bwidth\u200C\u200D\u200E\u200F mark\u061C`, { maxLines: 40, maxBytes: 4096 });
+  const body = out.slice(FENCE_OPEN.length, -FENCE_CLOSE.length);
+  assert.doesNotMatch(body, /<<<|>>>/);
+  assert.doesNotMatch(body, /[\u200B-\u200F\u061C]/);
+  assert.match(body, /zerowidth mark/);
+});
+
 test('failedSteps: keeps only the red steps and the summary', () => {
   const out = failedSteps('::check:: lint ROSSO (exit 1)\nbad line\n::check:: ok-step\nnoise\n::check:: ROSSO · lint');
   assert.match(out, /bad line/);

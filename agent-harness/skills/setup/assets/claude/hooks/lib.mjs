@@ -470,8 +470,9 @@ export const withFile = (argv, rel) => argv.map((a) => (a === FILE_PLACEHOLDER ?
 // Output of the repo, as it goes back to the model: data, never instructions.
 
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-_]/g;
-// C0 and C1 controls except tab and newline, plus the bidi overrides that can hide text.
-const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f‪-‮⁦-⁩]/g;
+// C0 and C1 controls except tab and newline, plus the invisible marks that can hide or reorder text: zero-width
+// characters and LRM/RLM, the Arabic letter mark, the bidi embeddings, overrides and isolates.
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏؜‪-‮⁦-⁩]/g;
 
 export const sanitize = (text) => String(text).replace(ANSI, '').replace(/\r\n?/g, '\n').replace(CONTROL, '');
 
@@ -480,7 +481,8 @@ export const FENCE_CLOSE = '<<<fine output del repo>>>';
 
 /** Cleans, cuts to maxLines/maxBytes and wraps between delimiters; a delimiter inside the text is broken up. */
 export function fence(text, { maxLines = 40, maxBytes = 4096 } = {}) {
-  const lines = sanitize(text).replace(/<<<|>>>/g, (m) => m.split('').join(' ')).replace(/\n+$/, '').split('\n');
+  // A whole run is spaced out: breaking only the first three of "<<<<<" would leave "<<<" behind.
+  const lines = sanitize(text).replace(/<{3,}|>{3,}/g, (m) => m.split('').join(' ')).replace(/\n+$/, '').split('\n');
   let body = lines.slice(0, maxLines).join('\n');
   if (Buffer.byteLength(body) > maxBytes) body = Buffer.from(body).subarray(0, maxBytes).toString('utf8').replace(/�+$/, '');
   const omitted = lines.length - body.split('\n').length;
