@@ -8,7 +8,7 @@ import {
   ConfigError, FENCE_CLOSE, FENCE_OPEN, HOOK_TIMEOUT_S, committedInHead, failedSteps, fence, globMatch, hookDeadline, protectionReason, resolveProgram, resolveTarget, runProgram, sanitize, validateConfig,
 } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
-import { ASSETS, WIN, baseConfig, makeRepo, tempDir, write } from './helpers.mjs';
+import { ASSETS, WIN, baseConfig, git, makeRepo, tempDir, write } from './helpers.mjs';
 
 test('glob: ** spans folders, * and ? stay in one, braces expand, case is ignored', () => {
   assert.ok(globMatch('**/tsconfig.json', 'tsconfig.json'));
@@ -206,4 +206,17 @@ test('timeouts: the HEAD lookup of one path is case-insensitive and denies when 
   assert.equal(protectionReason(fresh, config, repo), null, 'a new migration is allowed in time');
   assert.equal(protectionReason(fresh, config, repo, Date.now() - 1), 'migration committata', 'out of time: denied');
   assert.equal(protectionReason(fresh, config, repo, Date.now() + 1), 'migration committata', 'a timeout mid-walk: denied');
+});
+
+test('timeouts: the HEAD lookup follows every folder whose name matches without case, not only the first', (t) => {
+  const repo = makeRepo(t);
+  // Two folders that differ only in case can sit in one tree (made on Linux): written straight into the index.
+  for (const [rel, content] of [['Mig/0001_a.sql', 'a\n'], ['mig/0002_b.sql', 'b\n']]) {
+    const sha = git(repo, 'hash-object', '-w', write(tempDir(t), 'blob.txt', content)).stdout.trim();
+    assert.equal(git(repo, '-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${sha},${rel}`).status, 0);
+  }
+  assert.equal(git(repo, '-c', 'core.ignorecase=false', 'commit', '-q', '-m', 'two folders').status, 0);
+  assert.equal(committedInHead('mig/0001_a.sql', repo, Date.now() + 5_000), true);
+  assert.equal(committedInHead('mig/0002_b.sql', repo, Date.now() + 5_000), true, 'the second folder was not explored');
+  assert.equal(committedInHead('mig/0003_c.sql', repo, Date.now() + 5_000), false);
 });

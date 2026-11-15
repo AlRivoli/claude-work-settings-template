@@ -377,20 +377,25 @@ export function committedFiles(root = ROOT, timeoutMs = 60_000) {
 /**
  * Whether one canonical repo-relative path is a file in HEAD: true, false, or null when git cannot say before
  * `deadline` (callers deny). `ls-tree` takes no case-insensitive pathspec, so the tree is walked one level per call,
- * matching names the way canonical() folds them: O(depth) git calls, each listing one folder.
+ * matching names the way canonical() folds them. A tree made on Linux can hold folders that differ only in case
+ * ("Mig" and "mig"): every match is followed, depth first. O(depth) git calls in the usual case, one per folder that
+ * matches in the worst; the deadline bounds it.
  */
 export function committedInHead(form, root = ROOT, deadline = Infinity) {
   const parts = form.split('/');
-  let treePath = ''; // the real names of the folders walked so far
-  for (let i = 0; i < parts.length; i += 1) {
+  const walk = (i, treePath) => {
     const r = runProgram(['git', '-c', 'core.quotepath=off', 'ls-tree', '-z', treePath ? `HEAD:${treePath}` : 'HEAD'], { root, allowed: new Set(['git']), timeoutMs: timeLeft(deadline, 60_000) });
     if (r.status !== 0) return null;
     const type = i === parts.length - 1 ? 'blob' : 'tree';
-    const entry = r.output.split('\0').map((line) => line.match(/^\d+ (\w+) [0-9a-f]+\t(.+)$/s)).find((m) => m?.[1] === type && canonical(m[2]) === parts[i]);
-    if (!entry) return false;
-    treePath = treePath ? `${treePath}/${entry[2]}` : entry[2];
-  }
-  return true;
+    const matches = r.output.split('\0').map((line) => line.match(/^\d+ (\w+) [0-9a-f]+\t(.+)$/s)).filter((m) => m?.[1] === type && canonical(m[2]) === parts[i]);
+    if (type === 'blob') return matches.length > 0;
+    for (const m of matches) {
+      const found = walk(i + 1, treePath ? `${treePath}/${m[2]}` : m[2]);
+      if (found !== false) return found; // true, or null: git could not say, so the caller denies
+    }
+    return false;
+  };
+  return walk(0, '');
 }
 
 /** The reason a resolved target is protected, or null. Past `deadline`, a rule that needs git denies. */
