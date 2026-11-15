@@ -175,7 +175,7 @@ export function allowedPrograms(config) {
 // O(segments² × segment length²) in the worst case. `**` is any number of segments, `*` and `?` stay in one
 // segment, `{a,b}` expands once. Always case-insensitive.
 
-function expandBraces(glob, budget = { left: 64 }) {
+export function expandBraces(glob, budget = { left: 64 }) {
   const m = glob.match(/\{([^{}]*)\}/);
   if (!m) return [glob];
   return m[1].split(',').flatMap((alt) => {
@@ -424,6 +424,7 @@ export function runProgram(argv, { root = ROOT, allowed, timeoutMs = 120_000 } =
     timeout: timeoutMs,
     maxBuffer: 16 * 1024 * 1024,
     windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'], // a tool that waits for input must not hang a hook or the check
   });
   if (r.error) {
     const timedOut = r.error.code === 'ETIMEDOUT';
