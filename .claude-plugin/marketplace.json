@@ -29,7 +29,7 @@
       "name": "superpowers",
       "source": {
         "source": "git-subdir",
-        "url": "obra/superpowers",
+        "url": "https://github.com/obra/superpowers.git",
         "path": "skills",
         "sha": "bb92a77741419a4ab5f06e711a283343f1ada0c3"
       },
@@ -56,7 +56,7 @@
       "name": "owasp-security",
       "source": {
         "source": "git-subdir",
-        "url": "agamm/claude-code-owasp",
+        "url": "https://github.com/agamm/claude-code-owasp.git",
         "path": ".claude/skills/owasp-security",
         "sha": "8ac7965caa212b4a850aff8d3df0081ab3fa9eed"
       },
@@ -83,7 +83,7 @@
       "name": "ponytail",
       "source": {
         "source": "git-subdir",
-        "url": "DietrichGebert/ponytail",
+        "url": "https://github.com/DietrichGebert/ponytail.git",
         "path": "skills",
         "sha": "9cc65d03aa2da1db7121b912d03596409ee340b8"
       },
@@ -110,7 +110,7 @@
       "name": "impeccable",
       "source": {
         "source": "git-subdir",
-        "url": "pbakaus/impeccable",
+        "url": "https://github.com/pbakaus/impeccable.git",
         "path": "plugin/skills/impeccable",
         "sha": "919dbeba520df760a157fe635be62faae88d58da"
       },
@@ -126,7 +126,7 @@
       "name": "impeccable-completo",
       "source": {
         "source": "git-subdir",
-        "url": "pbakaus/impeccable",
+        "url": "https://github.com/pbakaus/impeccable.git",
         "path": "plugin",
         "sha": "919dbeba520df760a157fe635be62faae88d58da"
       },
@@ -138,7 +138,7 @@
       "name": "design-taste-frontend",
       "source": {
         "source": "git-subdir",
-        "url": "Leonxlnx/taste-skill",
+        "url": "https://github.com/Leonxlnx/taste-skill.git",
         "path": "skills/taste-skill",
         "sha": "d237dd399d57524945c0c81327da5da19f7a468d"
       },
