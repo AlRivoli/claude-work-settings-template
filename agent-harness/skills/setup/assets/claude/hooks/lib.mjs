@@ -354,13 +354,13 @@ const BUILTIN = [
   // The hooks resolve tools from here (jsBin, .venv), and a monorepo's tools from its packages: an edited bin file
   // would turn every check green.
   { glob: '**/{node_modules,.venv}/**', reason: 'Sono dipendenze installate: non si modificano a mano. Per cambiarle reinstalla con il gestore di pacchetti.' },
-  { glob: '{CODEOWNERS,.github/CODEOWNERS,.gitlab/CODEOWNERS,docs/CODEOWNERS}', reason: 'Dice chi deve approvare un cambio ai file protetti prima del merge. Lo decide l\'umano: se ti sembra sbagliato, dillo nella risposta finale.' },
+  { glob: '{CODEOWNERS,.github/CODEOWNERS,.gitlab/CODEOWNERS,docs/CODEOWNERS}', reason: 'Stabilisce chi approva i cambi ai file protetti prima del merge. Una modifica che vorresti va nella risposta finale come proposta, e la applica la persona.' },
 ];
 
 /** Every protection in force: built in, the check file, then harness.json. */
 export const protectionRules = (config) => [
   ...BUILTIN,
-  { glob: config.check.file, reason: 'È il check unico che lanciano lo Stop e la CI. Se un passo ti sembra sbagliato, segnalalo nella risposta finale invece di modificarlo.' },
+  { glob: config.check.file, reason: 'È il check unico che lanciano lo Stop e la CI. Una modifica che vorresti a un suo passo va nella risposta finale come proposta, e la applica la persona.' },
   ...config.protected,
 ];
 

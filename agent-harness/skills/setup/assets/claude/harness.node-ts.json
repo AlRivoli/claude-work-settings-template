@@ -11,10 +11,10 @@
   ],
   "protected": [
     { "glob": "**/{package-lock.json,npm-shrinkwrap.json,pnpm-lock.yaml,yarn.lock,bun.lock,bun.lockb}", "reason": "Il lockfile lo genera il gestore di pacchetti dal manifest. Per cambiare una dipendenza usa il suo comando (npm install, uninstall o update, o l'equivalente di pnpm, yarn o bun) e lascia che riscriva lui questo file." },
-    { "glob": "**/{eslint.config.*,.eslintrc,.eslintrc.*,biome.json,biome.jsonc,.prettierrc,.prettierrc.*,prettier.config.*,.prettierignore,.eslintignore}", "reason": "Questa configurazione stabilisce cosa il check pretende dal codice. Cambia il codice finché la rispetta. Se pensi che una regola sia sbagliata, dillo nella risposta finale e lascia decidere l'umano." },
-    { "glob": "**/{tsconfig.json,tsconfig.*.json,jsconfig.json}", "reason": "Qui si decide quanto è severo il controllo dei tipi. Correggi i tipi nel codice; se la severità ti sembra da cambiare, proponilo all'umano invece di toccarla." },
+    { "glob": "**/{eslint.config.*,.eslintrc,.eslintrc.*,biome.json,biome.jsonc,.prettierrc,.prettierrc.*,prettier.config.*,.prettierignore,.eslintignore}", "reason": "Questa configurazione decide cosa il check pretende dal codice: adegua il codice. Una modifica che vorresti alla regola va nella risposta finale come proposta, e la applica la persona." },
+    { "glob": "**/{tsconfig.json,tsconfig.*.json,jsconfig.json}", "reason": "Qui si decide quanto è severo il controllo dei tipi: correggi i tipi nel codice. Un cambio di severità che vorresti va nella risposta finale come proposta, e lo applica la persona." },
     { "glob": "**/{vitest.config.*,vitest.workspace.*,jest.config.*,playwright.config.*,knip.json,knip.jsonc,knip.config.*,.dependency-cruiser.*,.mocharc*}", "reason": "Questi file scelgono quali test girano e quali soglie valgono (copertura, codice morto, regole sulle dipendenze). Aggiungi o correggi i test invece di cambiarli." },
-    { "glob": "**/{migrations,drizzle,prisma/migrations}/**", "onlyIfCommitted": true, "reason": "Una migration già in git può essere stata applicata a qualche database. Per cambiare lo schema scrivi una migration nuova." },
+    { "glob": "**/{migrations,drizzle,prisma/migrations}/**", "onlyIfCommitted": true, "reason": "Le migration già committate in questo repo sono storia che non si riscrive. Per cambiare lo schema aggiungi un file di migration nuovo." },
     { "glob": "**/vite.config.*", "reason": "Oltre alla build contiene il blocco test di Vitest, cioè quali test girano e con quali soglie. Correggi il codice o i test. Se il compito richiede un cambio di build, scrivi nella risposta finale la modifica esatta e lascia decidere all'umano." }
   ],
   "stop": { "maxAttempts": 3, "allowUnattendedSkip": false },

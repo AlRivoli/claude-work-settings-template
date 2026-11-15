@@ -19,7 +19,7 @@ function deny(message) {
 }
 
 const shown = (p) => JSON.stringify(sanitize(String(p)).slice(0, 200));
-const ENV_DENIED = 'contiene segreti e non si legge né si scrive. Se ti serve sapere quali variabili esistono, leggi .env.example; se manca, chiedi all\'umano.';
+const ENV_DENIED = 'I file .env sono fuori dal perimetro dell\'agente. I nomi delle variabili sono documentati in .env.example; se quel file manca, chiedilo all\'umano.';
 
 /**
  * A glob pattern from Grep or Glob that names a secret .env file (".env*", "**\/.env.local", "{.env.bak,x}").
@@ -56,7 +56,7 @@ function checkRead(tool, input, cwd) {
     if (typeof p !== 'string') deny(`${tool}: percorso non valido, lettura negata per prudenza.`);
     const target = targetOf(p, cwd);
     if (target.problem) deny(`${tool} negato su ${shown(p)}: ${target.problem}.`);
-    if (target.basenames.some(isEnvSecret)) deny(`${tool} negato su ${shown(p)}: ${ENV_DENIED}`);
+    if (target.basenames.some(isEnvSecret)) deny(`${tool} negato su ${shown(p)}. ${ENV_DENIED}`);
   }
   const pattern = tool === 'Glob' ? input.pattern : input.glob;
   if (pattern !== undefined && pattern !== null) {
@@ -64,7 +64,7 @@ function checkRead(tool, input, cwd) {
     // Grep splits its glob on whitespace, then splits each piece without braces on commas, and hands every piece to
     // ripgrep as its own --glob: each one is judged on its own.
     const pieces = tool === 'Grep' ? pattern.split(/\s+/).filter(Boolean).flatMap((p) => (p.includes('{') ? [p] : p.split(',').filter(Boolean))) : [pattern];
-    if (pieces.some((p) => patternNamesEnv(p, { wildcards: tool === 'Grep' }))) deny(`${tool} negato sul pattern ${shown(pattern)}: i file .env ${ENV_DENIED}`);
+    if (pieces.some((p) => patternNamesEnv(p, { wildcards: tool === 'Grep' }))) deny(`${tool} negato sul pattern ${shown(pattern)}, che può raggiungere un file .env. ${ENV_DENIED}`);
   }
 }
 
@@ -73,7 +73,7 @@ function checkWrite(tool, input, cwd) {
   if (typeof raw !== 'string') deny(`${tool}: manca ${WRITE_TOOLS[tool]}, scrittura negata per prudenza.`);
   const target = targetOf(raw, cwd);
   if (target.problem) deny(`scrittura negata su ${shown(raw)}: ${target.problem}. Usa il percorso normale del file.`);
-  if (target.basenames.some(isEnvSecret)) deny(`scrittura negata su ${shown(raw)}: il file ${ENV_DENIED}`);
+  if (target.basenames.some(isEnvSecret)) deny(`scrittura negata su ${shown(raw)}. ${ENV_DENIED}`);
   if (target.forms.length === 0) {
     // Outside the repo the permission rules decide, except for a git folder: from a linked worktree the main
     // repo's .git (config, hooks) lies outside the root.

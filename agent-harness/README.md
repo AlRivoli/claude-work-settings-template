@@ -33,6 +33,6 @@ Il codice e i testi nascono dalla spec funzionale del progetto, dalla documentaz
 
 Compromesso dichiarato: chi ha scritto la spec aveva visto l'elenco dei file di un harness precedente, non il loro contenuto. Il codice di questo plugin è scritto da zero a partire dalla spec.
 
-Il flusso dell'hook di Stop (un contatore dei tentativi per sessione, exit 2 per tenere aperto il turno, `systemMessage` all'umano quando si arriva al limite) è quello che impone l'API degli hook Stop di Claude Code, non una scelta presa da un altro harness. I messaggi dei file protetti sono stati riscritti dal loro significato, non da testi precedenti.
+Hook di Stop: exit 2 per tenere aperto il turno, il campo `stop_hook_active` e il `systemMessage` per l'umano sono i meccanismi dell'API degli hook Stop di Claude Code. Il limite di tentativi per sessione è una protezione dai cicli infiniti diffusa anche in altri harness, compreso quello da cui attingeva il plugin precedente, che ha lo stesso valore predefinito di 3. Il codice qui è scritto da zero. I messaggi dei file protetti sono stati riscritti dal loro significato, non da testi precedenti.
 
 Le 46 domande dell'audit, e le indicazioni da cui sono adattate le righe «Come», vengono dalla checklist AINE di [alfonsograziano/skills](https://github.com/alfonsograziano/skills) (`aine-readiness-analyzer`), licenza MIT, Copyright (c) 2026 Alfonso Graziano. La nota di licenza completa è in [THIRD-PARTY.md](THIRD-PARTY.md); il plugin è MIT ([LICENSE](LICENSE)).
