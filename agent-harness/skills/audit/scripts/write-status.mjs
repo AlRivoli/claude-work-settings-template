@@ -235,7 +235,7 @@ export function checkStatusText(text, today = localToday()) {
 function shortCommit(repo) {
   const git = resolveProgram('git', repo);
   if (!git) return null;
-  const r = spawnSync(git.command, ['-C', repo, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8', shell: false, timeout: 30_000, windowsHide: true });
+  const r = spawnSync(git.command, ['-C', repo, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8', shell: false, timeout: 30_000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const sha = (r.stdout ?? '').trim();
   return r.status === 0 && /^[0-9a-f]{7,40}$/.test(sha) ? sha : null;
 }

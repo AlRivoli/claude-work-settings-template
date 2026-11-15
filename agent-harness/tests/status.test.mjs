@@ -36,7 +36,7 @@ function makeDir(t) {
 }
 
 function run(repo, ...args) {
-  const r = spawnSync(process.execPath, [WRITE_STATUS, repo, ...args], { encoding: 'utf8', timeout: 60_000 });
+  const r = spawnSync(process.execPath, [WRITE_STATUS, repo, ...args], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(r.error, undefined);
   return r;
 }
@@ -192,7 +192,7 @@ for (const [name, value, message] of BAD) {
 }
 
 test('reader: harness-progetti.py reads the status as conforme or da adeguare', { skip: !process.env.HARNESS_PROGETTI && 'set HARNESS_PROGETTI to the reader script' }, (t) => {
-  const python = ['python3', 'py'].find((p) => spawnSync(p, p === 'py' ? ['-3', '--version'] : ['--version']).status === 0);
+  const python = ['python3', 'py'].find((p) => spawnSync(p, p === 'py' ? ['-3', '--version'] : ['--version'], { timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] }).status === 0);
   if (!python) return t.skip('python not found');
   const fx = makeDir(t);
   fs.writeFileSync(path.join(fx.repo, 'AI-READINESS.md'), report({ date: today, overrides: { 1: { stato: 'FAIL' } } }));
@@ -201,7 +201,7 @@ test('reader: harness-progetti.py reads the status as conforme or da adeguare', 
   fs.mkdirSync(path.join(vault, 'projects', 'demo'), { recursive: true });
   fs.writeFileSync(path.join(vault, 'projects', 'demo', 'STATE.md'), `# demo\n- **Repo:** ${fx.repo}\n- **Harness:** adeguare (${today})\n`);
   const args = [...(python === 'py' ? ['-3'] : []), '-I', process.env.HARNESS_PROGETTI, '--vault', vault, '--oggi', today, '--json'];
-  const r = spawnSync(python, args, { encoding: 'utf8' });
+  const r = spawnSync(python, args, { encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(r.status, 0, r.stderr);
   const [demo] = JSON.parse(r.stdout);
   assert.equal(demo.stato, 'da adeguare');

@@ -66,16 +66,16 @@ test('weakening: --base compares from the merge-base, and the CLI exits 1 on a f
   const found = baseFindings('base-branch', repo);
   assert.equal(found.length, 1);
   assert.equal(found[0].file, 'src/b.test.ts');
-  const cli = spawnSync(process.execPath, [path.join(repo, '.claude', 'hooks', 'weakening.mjs'), '--base', 'base-branch'], { cwd: repo, encoding: 'utf8' });
+  const cli = spawnSync(process.execPath, [path.join(repo, '.claude', 'hooks', 'weakening.mjs'), '--base', 'base-branch'], { cwd: repo, encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(cli.status, 1);
   assert.match(cli.stdout, /src\/b\.test\.ts:1 · alta/);
-  const clean = spawnSync(process.execPath, [path.join(repo, '.claude', 'hooks', 'weakening.mjs'), '--base', 'HEAD'], { cwd: repo, encoding: 'utf8' });
+  const clean = spawnSync(process.execPath, [path.join(repo, '.claude', 'hooks', 'weakening.mjs'), '--base', 'HEAD'], { cwd: repo, encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(clean.status, 0);
 });
 
 test('weakening: a base that looks like an option is refused', (t) => {
   const repo = makeRepo(t);
   assert.throws(() => baseFindings('--output=x', repo));
-  const cli = spawnSync(process.execPath, [path.join(repo, '.claude', 'hooks', 'weakening.mjs'), '--base', '--output=x'], { cwd: repo, encoding: 'utf8' });
+  const cli = spawnSync(process.execPath, [path.join(repo, '.claude', 'hooks', 'weakening.mjs'), '--base', '--output=x'], { cwd: repo, encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(cli.status, 2);
 });

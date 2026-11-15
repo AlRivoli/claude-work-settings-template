@@ -125,7 +125,8 @@ before(() => {
   fixture = buildAdapted();
 });
 
-describe('verify', { concurrency: 4 }, () => {
+// Each case stays under the 60 s of --test-timeout; the suite, which runs them four at a time, gets its own budget.
+describe('verify', { concurrency: 4, timeout: 600_000 }, () => {
   it('a freshly adapted repo passes every layer and is left identical', async () => {
     const status = git(fixture, 'status', '--porcelain', '--untracked-files=all').stdout;
     const r = await verify(fixture);

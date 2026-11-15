@@ -18,7 +18,7 @@ function project(t, files, branch = 'harness/setup') {
   return repo;
 }
 
-const apply = (repo, ...args) => spawnSync(process.execPath, [APPLY_LAYER, ...args.map(String), '--repo', repo], { encoding: 'utf8', timeout: 60_000 });
+const apply = (repo, ...args) => spawnSync(process.execPath, [APPLY_LAYER, ...args.map(String), '--repo', repo], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
 const commit = (repo, n) => git(repo, 'commit', '-q', '-m', `layer ${n}`);
 
 const NODE_REPO = {
@@ -104,9 +104,9 @@ test('setup: a Python-only repo gets check.py and never a Node command', (t) => 
   assert.match(ci, /image: python:3\.12-slim-bookworm@sha256:[0-9a-f]{64}/);
   assert.match(ci, /python -I scripts\/check\.py/);
   assert.doesNotMatch(ci.split('\nweakening:')[0], /\bnpm\b/);
-  const python = ['python3', 'python', 'py'].find((p) => spawnSync(p, ['--version']).status === 0);
+  const python = ['python3', 'python', 'py'].find((p) => spawnSync(p, ['--version'], { timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] }).status === 0);
   if (python) {
-    const r = spawnSync(python, ['-c', `import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())`, path.join(repo, 'scripts', 'check.py')], { encoding: 'utf8' });
+    const r = spawnSync(python, ['-c', `import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())`, path.join(repo, 'scripts', 'check.py')], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
     assert.equal(r.status, 0, `generated check.py does not parse: ${r.stderr}`);
   }
 });

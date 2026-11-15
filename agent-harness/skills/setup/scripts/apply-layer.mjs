@@ -327,7 +327,7 @@ function plan(layer, ctx) {
 function git(repo, args) {
   const program = resolveProgram('git', repo);
   if (!program) throw new Refusal('git non è nel PATH.');
-  return spawnSync(program.command, ['-c', 'core.quotepath=off', ...args], { cwd: repo, encoding: 'utf8', shell: false, timeout: 60_000, windowsHide: true });
+  return spawnSync(program.command, ['-c', 'core.quotepath=off', ...args], { cwd: repo, encoding: 'utf8', shell: false, timeout: 60_000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 const AUDIT_OUTPUTS = ['AI-READINESS.md', '.claude/harness-status.json'];
