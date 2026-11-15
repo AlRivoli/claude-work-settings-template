@@ -143,3 +143,12 @@ test('programs: runProgram refuses a name outside the allowlist and reports a mi
   assert.equal(ok.status, 0);
   assert.equal(fs.realpathSync.native(ok.output.trim()), root, 'the child runs in the repo root');
 });
+
+test('config: the profiles protect every test-runner configuration that can switch a check off', () => {
+  const load = (name) => validateConfig(JSON.parse(fs.readFileSync(path.join(ASSETS, 'claude', name), 'utf8')));
+  const covered = (config, rel) => config.protected.some((r) => globMatch(r.glob, rel));
+  const node = load('harness.node-ts.json');
+  for (const rel of ['vite.config.ts', 'apps/web/vite.config.mjs', '.mocharc.yml', '.mocharc.json', 'packages/a/.mocharc.cjs']) assert.ok(covered(node, rel), rel);
+  const python = load('harness.python.json');
+  for (const rel of ['.pytest.ini', 'pytest.ini', 'tox.ini', 'setup.cfg', 'conftest.py', 'tests/conftest.py', 'tests/unit/conftest.py']) assert.ok(covered(python, rel), rel);
+});

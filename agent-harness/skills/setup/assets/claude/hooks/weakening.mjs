@@ -22,7 +22,7 @@ const ADDED = [
   {
     severity: 'alta',
     reason: 'test saltato, isolato o lasciato da fare',
-    re: /\b(?:describe|it|test|suite|context|bench)\s*\.\s*(?:skip|only|todo|skipIf|runIf)\b|\b(?:xit|xdescribe|xtest|xcontext|fit|fdescribe|ftest)\s*\(|[{,]\s*(?:skip|only|todo)\s*:\s*(?:true|['"`])|\bt\.(?:skip|todo)\s*\(|@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b|\.skipTest\s*\(/,
+    re: /\b(?:describe|it|test|suite|context|bench)\s*\.\s*(?:skip|only|todo|skipIf|runIf)\b|\b(?:xit|xdescribe|xtest|xcontext|fit|fdescribe|ftest)\s*\(|[{,]\s*(?:skip|only|todo)\s*:\s*(?:true|['"`])|\bt\.(?:skip|todo)\s*\(|\bpytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b|\.skipTest\s*\(/,
   },
   {
     severity: 'media',
@@ -30,10 +30,16 @@ const ADDED = [
     re: /eslint-disable|oxlint-disable|biome-ignore|@ts-(?:ignore|nocheck|expect-error)|#\s*noqa\b|#\s*type:\s*ignore|#\s*pyright:\s*ignore|#\s*mypy:\s*ignore|#\s*ruff:\s*noqa|istanbul\s+ignore|c8\s+ignore|#\s*pragma:\s*no\s*cover/,
   },
   { severity: 'alta', reason: 'gate della CI reso non bloccante', re: /continue-on-error:\s*true|allow_failure:\s*true|--passWithNoTests|--pass-with-no-tests/ },
+  {
+    severity: 'alta',
+    reason: 'test tolti dalla raccolta o dalla selezione',
+    // -k only next to pytest or addopts: elsewhere (curl -k, ssh -k) it means something else.
+    re: /--deselect\b|\bcollect_ignore(?:_glob)?\b|\b(?:pytest|py\.test|addopts)\b.*(?:^|[\s"'[,=])-k(?:[\s"'=]|$)/,
+  },
 ];
 const ASSERTION = /\bassert\w*\s*[.(]|\bassert\s|\bexpect\s*\(|\.should\b|\bpytest\.raises\b/;
 // Coverage and test-runner configuration, where a lower number means a weaker gate.
-const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|coverage)[^/]*$|(?:^|\/)(?:\.coveragerc|pyproject\.toml|setup\.cfg|tox\.ini|pytest\.ini|\.nycrc[^/]*)$/i;
+const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|coverage)[^/]*$|(?:^|\/)(?:\.coveragerc|pyproject\.toml|setup\.cfg|tox\.ini|\.?pytest\.ini|\.nycrc[^/]*)$/i;
 const THRESHOLD = /\b((?:[\w-]*(?:threshold|fail[_-]under)[\w-]*)|branches|functions|lines|statements)["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i;
 
 /** Findings in a unified diff (`git diff -U0`). Each is { file, line, severity, reason }. */

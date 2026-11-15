@@ -25,6 +25,12 @@ const ADDED = [
   ['.github/workflows/ci.yml', `    continue-on-error: ${'true'}`],
   ['.gitlab-ci.yml', `  allow_failure: ${'true'}`],
   ['package.json', `"test": "jest --${'passWithNoTests'}"`],
+  ['pyproject.toml', `addopts = "--${'deselect'} tests/test_a.py::test_x"`],
+  ['pyproject.toml', `addopts = ["-${'k'}", "not slow"]`],
+  ['tox.ini', `commands = pytest -${'k'} "not slow"`],
+  ['.github/workflows/ci.yml', `      - run: python -m pytest -${'k'} smoke`],
+  ['tests/conftest.py', `${'collect_ignore'} = ["test_slow.py"]`],
+  ['tests/conftest.py', `        item.add_marker(pytest.mark.${'skip'}(reason="later"))`],
 ];
 for (const [file, line] of ADDED) {
   test(`weakening: an added "${line.trim().slice(0, 40)}" is found`, () => {
@@ -49,6 +55,7 @@ test('weakening: a lowered coverage threshold is found, a raised one is not', ()
 });
 
 test('weakening: ordinary code, harness files and a removed SQL comment are not findings', () => {
+  assert.deepEqual(reasons(diff('scripts/fetch.sh', ['+curl -k https://example.invalid/x', '+ssh -k host'])), [], 'a -k outside pytest');
   assert.deepEqual(reasons(diff('src/a.ts', ['+const skip = items.filter(Boolean);', '+export function only(x) { return x; }'])), []);
   assert.deepEqual(reasons(diff('.claude/hooks/weakening.mjs', [`+// ${'it'}.only( is a marker`])), []);
   assert.deepEqual(reasons(diff('AI-READINESS.md', [`+  - Prova: src/a.test.ts usa ${'it'}.only e # ${'noqa'}`])), [], 'prose may quote a marker');
