@@ -323,3 +323,14 @@ test('guard: .gitattributes, in any folder, is protected', (t) => {
   const repo = makeRepo(t);
   for (const file of ['.gitattributes', 'packages/a/.gitattributes']) assert.ok(denied(runHook(repo, 'guard.mjs', write$('Write', file))), file);
 });
+
+test('read guard: a Grep glob that can reach a secret .env file is denied, however it is written', (t) => {
+  const repo = makeRepo(t);
+  const grep = (glob) => runHook(repo, 'guard.mjs', { tool_name: 'Grep', tool_input: { pattern: 'KEY', glob } });
+  for (const glob of ['{.env.bak,x}', '.e*', '.en?', '*env*', '?env.bak', '[.]env', '.en\\v', '*.local', '{.env.e*,x}', '{a/.env,b}', 'src/{x,.env.local}']) {
+    assert.ok(denied(grep(glob)), `Grep glob ${JSON.stringify(glob)} was allowed`);
+  }
+  for (const glob of ['*.ts', '**/*.ts', '*.{ts,tsx}', '**/.env.example', '{.env.sample,.env.template}', '**/*', 'src/**']) {
+    assert.ok(silent(grep(glob)), `Grep glob ${JSON.stringify(glob)} was denied`);
+  }
+});

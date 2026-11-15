@@ -303,6 +303,9 @@ const ENV_READABLE = new Set(['.env.example', '.env.sample', '.env.template']);
 /** True for every `.env*` name except the three documentation files. Takes a canonical basename. */
 export const isEnvSecret = (base) => base.startsWith('.env') && !ENV_READABLE.has(base);
 
+/** Secret names a search glob is tested against: if a wildcard reaches one, the search can read it. */
+export const ENV_PROBES = ['.env', '.env.bak', '.env.x', '.env.local', '.env.x.local', '.env.production', '.env.development', '.envrc'];
+
 // Protections no configuration can remove.
 const BUILTIN = [
   { glob: '.claude/harness.json', reason: 'TODO-REASON-BUILTIN-1' },

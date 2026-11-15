@@ -4,7 +4,7 @@
 // Read tools: denies every `.env*` except .env.example, .env.sample and .env.template.
 // Denies with exit 2 and the reason on stderr; otherwise exits 0 and prints nothing. It never answers "allow",
 // which would skip the permission rules and any other PreToolUse hook. Any doubt denies.
-import { ConfigError, ROOT, WRITE_TOOLS, canonical, isEnvSecret, loadConfig, protectionReason, readHookInput, resolveTarget, sanitize } from './lib.mjs';
+import { ConfigError, ENV_PROBES, ROOT, WRITE_TOOLS, canonical, expandBraces, globMatch, isEnvSecret, loadConfig, protectionReason, readHookInput, resolveTarget, sanitize } from './lib.mjs';
 
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob']);
 
@@ -16,11 +16,25 @@ function deny(message) {
 const shown = (p) => JSON.stringify(sanitize(String(p)).slice(0, 200));
 const ENV_DENIED = 'contiene segreti e non si legge né si scrive. Se ti serve sapere quali variabili esistono, leggi .env.example; se manca, chiedi all\'umano.';
 
-/** A glob pattern from Grep or Glob that names a secret .env file (".env*", "**\/.env.local"). */
-function patternNamesEnv(pattern) {
-  return pattern.split(/[\\/]/).some((segment) => {
-    const name = canonical(segment);
-    return name.startsWith('.env') && isEnvSecret(name.replace(/[*?[\]{}]+$/, '') || '.env');
+/**
+ * A glob pattern from Grep or Glob that names a secret .env file (".env*", "**\/.env.local", "{.env.bak,x}").
+ * Grep returns contents, so its glob is also denied when a wildcard in the file name reaches a secret name (".e*",
+ * "*.local"). A name made only of "*" is the whole folder: not covered here, as a Grep without a glob.
+ */
+function patternNamesEnv(pattern, { wildcards }) {
+  // ripgrep reads "[...]" as a class and "\" as an escape; neither is matched here, so neither passes.
+  if (wildcards && /[[\\]/.test(pattern)) return true;
+  let alternatives;
+  try {
+    alternatives = expandBraces(pattern);
+  } catch {
+    return true; // too many alternatives to judge
+  }
+  return alternatives.some((alt) => {
+    const segments = alt.split(/[\\/]/).map(canonical);
+    if (segments.some((name) => name.startsWith('.env') && isEnvSecret(name.replace(/[*?[\]{}]+$/, '') || '.env'))) return true;
+    const last = segments.at(-1);
+    return wildcards && !/^\*+$/.test(last) && ENV_PROBES.some((name) => globMatch(last, name));
   });
 }
 
@@ -36,7 +50,7 @@ function checkRead(tool, input) {
   const pattern = tool === 'Glob' ? input.pattern : input.glob;
   if (pattern !== undefined && pattern !== null) {
     if (typeof pattern !== 'string') deny(`${tool}: pattern non valido, negato per prudenza.`);
-    if (patternNamesEnv(pattern)) deny(`${tool} negato sul pattern ${shown(pattern)}: i file .env ${ENV_DENIED}`);
+    if (patternNamesEnv(pattern, { wildcards: tool === 'Grep' })) deny(`${tool} negato sul pattern ${shown(pattern)}: i file .env ${ENV_DENIED}`);
   }
 }
 
