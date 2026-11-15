@@ -452,3 +452,15 @@ test('pre-commit: a staged diff too large for one read is scanned file by file; 
   assert.match(r.stderr, /data\/big\.txt: .*troppo grande/);
   assert.ok(!r.stderr.includes(value));
 });
+
+test('guard: installed dependencies in a subfolder (monorepo) are protected too', (t) => {
+  const repo = makeRepo(t);
+  for (const file of ['packages/a/node_modules/eslint/package.json', 'services/api/.venv/bin/ruff', 'apps/web/node_modules/.bin/vitest']) {
+    const r = runHook(repo, 'guard.mjs', write$('Write', file));
+    assert.ok(denied(r), `${file} was allowed`);
+    assert.match(r.stderr, /è protetto/);
+  }
+  const ignored = makeRepo(t, { files: { '.gitignore': 'node_modules/\n.venv/\n' } });
+  write(ignored, 'packages/a/node_modules/left-pad/index.js', 'module.exports = 1;\n');
+  assert.ok(silent(stop(ignored)), 'an ordinary nested install must not block the Stop');
+});

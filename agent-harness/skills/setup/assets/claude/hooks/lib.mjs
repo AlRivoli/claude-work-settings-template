@@ -351,8 +351,9 @@ const BUILTIN = [
   { glob: '.gitlab-ci.yml', reason: 'È la pipeline che deve passare prima del merge: cambiarla spetta all\'umano.' },
   { glob: '.githooks/**', reason: 'Contiene il pre-commit dell\'harness e lo gestisce l\'umano.' },
   { glob: '**/.gitattributes', reason: 'Decide come git mostra le modifiche ai file: una riga qui può nasconderle agli scanner dell\'harness. Se serve un attributo nuovo, chiedilo all\'umano.' },
-  // The hooks resolve tools from here (jsBin, .venv): an edited bin file would turn every check green.
-  { glob: '{node_modules,.venv}/**', reason: 'Sono dipendenze installate: non si modificano a mano. Per cambiarle reinstalla con il gestore di pacchetti.' },
+  // The hooks resolve tools from here (jsBin, .venv), and a monorepo's tools from its packages: an edited bin file
+  // would turn every check green.
+  { glob: '**/{node_modules,.venv}/**', reason: 'Sono dipendenze installate: non si modificano a mano. Per cambiarle reinstalla con il gestore di pacchetti.' },
   { glob: '{CODEOWNERS,.github/CODEOWNERS,.gitlab/CODEOWNERS,docs/CODEOWNERS}', reason: 'Dice chi deve approvare un cambio ai file protetti prima del merge. Lo decide l\'umano: se ti sembra sbagliato, dillo nella risposta finale.' },
 ];
 

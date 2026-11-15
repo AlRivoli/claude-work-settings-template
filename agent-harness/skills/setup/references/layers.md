@@ -20,7 +20,7 @@ Ogni strato chiude un modo preciso in cui l'agente sbaglia. `apply-layer.mjs <N>
 
 - **S1.** Il modello è un punto di partenza: ogni `{{…}}` diventa un fatto del repo. I blocchi «Come leggere il repo» e «Limiti di autonomia» restano.
 - **S2.** Il profilo si deduce da `package.json` e dai file Python; un repo misto li ha entrambi. Restano solo i check sul file degli strumenti che il repo dichiara.
-  - Alcune protezioni la configurazione non le può togliere: `harness.json`, i settings, gli hook, lo stato dell'audit, il revisore, la CI, i `CODEOWNERS`, `.githooks/`, `.git`, ogni `.gitattributes`, `node_modules/`, `.venv/` e il file del check.
+  - Alcune protezioni la configurazione non le può togliere: `harness.json`, i settings, gli hook, lo stato dell'audit, il revisore, la CI, i `CODEOWNERS`, `.githooks/`, `.git`, ogni `.gitattributes`, ogni `node_modules/` e `.venv/` (anche nei sottoprogetti) e il file del check.
 - **S3.** I passi si scelgono dalle dipendenze dichiarate. Un passo che non parte rende rosso il check.
   - Output: verde, una riga; rosso, un marcatore `::check::` e l'output per ogni passo fallito, poi il riepilogo.
 - **S4–S7.** Gli hook sono script Node senza dipendenze, lanciati da un comando fisso in `settings.json`.
