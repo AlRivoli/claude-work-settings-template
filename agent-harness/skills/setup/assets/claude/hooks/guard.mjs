@@ -6,7 +6,7 @@
 // which would skip the permission rules and any other PreToolUse hook. Any doubt denies.
 import path from 'node:path';
 import {
-  ConfigError, ENV_PROBES, ROOT, WRITE_TOOLS, canonical, expandBraces, globMatch, isEnvSecret, loadConfig, protectionReason, readHookInput, resolveTarget, sanitize, sessionCwd,
+  ConfigError, ENV_PROBES, GIT_REASON, ROOT, WRITE_TOOLS, canonical, expandBraces, globMatch, inGitFolder, isEnvSecret, loadConfig, protectionReason, readHookInput, resolveTarget, sanitize, sessionCwd,
 } from './lib.mjs';
 
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob']);
@@ -69,7 +69,12 @@ function checkWrite(tool, input, cwd) {
   const target = targetOf(raw, cwd);
   if (target.problem) deny(`scrittura negata su ${shown(raw)}: ${target.problem}. Usa il percorso normale del file.`);
   if (target.basenames.some(isEnvSecret)) deny(`scrittura negata su ${shown(raw)}: il file ${ENV_DENIED}`);
-  if (target.forms.length === 0) return; // outside the repo: the permission rules decide
+  if (target.forms.length === 0) {
+    // Outside the repo the permission rules decide, except for a git folder: from a linked worktree the main
+    // repo's .git (config, hooks) lies outside the root.
+    if (inGitFolder(target.absolutes)) deny(`scrittura negata su ${shown(raw)}: ${GIT_REASON}`);
+    return;
+  }
   let config;
   try {
     config = loadConfig(ROOT);

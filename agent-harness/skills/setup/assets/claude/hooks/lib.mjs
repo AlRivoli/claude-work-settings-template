@@ -264,17 +264,17 @@ export function sessionCwd(hook) {
 }
 
 /**
- * Resolves a path given by a tool, relative to `base` (the session cwd), against the repo root.
+ * Resolves a path given by a tool, relative to `cwd` (the session folder), against the repo root.
  * Returns { problem } when the path cannot be reduced with certainty, otherwise
- * { forms: canonical repo-relative forms, realRel, exists, hardlink, basenames }.
- * `forms` is empty when the path is outside the repo.
+ * { forms: canonical repo-relative forms, realRel, exists, hardlink, basenames, absolutes }.
+ * `forms` is empty when the path is outside the repo; `absolutes` is the path as written and as resolved on disk.
  */
-export function resolveTarget(raw, root = ROOT, base = root) {
+export function resolveTarget(raw, root = ROOT, cwd = root) {
   if (typeof raw !== 'string' || raw.trim() === '') return { problem: 'percorso mancante' };
   if (raw.includes('\0')) return { problem: 'carattere NUL nel percorso' };
   if (/^[\\/]{2}/.test(raw)) return { problem: 'percorso UNC o di dispositivo' };
   if (raw.replace(/^[A-Za-z]:/, '').includes(':')) return { problem: 'due punti nel percorso (flusso NTFS?)' };
-  const abs = path.resolve(base, raw);
+  const abs = path.resolve(cwd, raw);
   let resolved;
   let rootReal;
   try {
@@ -303,8 +303,14 @@ export function resolveTarget(raw, root = ROOT, base = root) {
     exists: Boolean(stat),
     hardlink: Boolean(stat?.isFile() && stat.nlink > 1),
     basenames: [...new Set([abs, resolved.real].map((p) => canonical(path.basename(p))))],
+    absolutes: [abs, resolved.real],
   };
 }
+
+export const GIT_REASON = 'Non si scrive dentro .git: usa i comandi git.';
+
+/** True when a path, as written or as resolved, has a .git component (also .GIT. and the like). */
+export const inGitFolder = (paths) => paths.some((p) => canonical(p).split('/').includes('.git'));
 
 // Files that document the variables and hold no secret.
 const ENV_READABLE = new Set(['.env.example', '.env.sample', '.env.template']);
@@ -349,7 +355,7 @@ export function committedFiles(root = ROOT) {
 
 /** The reason a resolved target is protected, or null. */
 export function protectionReason(target, config, root = ROOT) {
-  if (target.forms.some((f) => f.split('/').includes('.git'))) return 'Non si scrive dentro .git: usa i comandi git.';
+  if (inGitFolder(target.forms)) return GIT_REASON;
   for (const rule of protectionRules(config)) {
     for (const form of target.forms) {
       if (!globMatch(rule.glob, form)) continue;

@@ -124,6 +124,26 @@ test('guard: a worktree .git file is protected', (t) => {
   assert.ok(denied(r), r.stderr);
 });
 
+test('guard: a .git folder outside the root is denied too, as written or through a link', (t) => {
+  const repo = makeRepo(t);
+  const linked = path.join(tempDir(t), 'wt');
+  if (git(repo, 'worktree', 'add', '-q', linked).status !== 0) return t.skip('git worktree not available');
+  t.after(() => git(repo, 'worktree', 'remove', '--force', linked));
+  for (const file of [path.join(repo, '.git', 'config'), path.join(repo, '.git', 'hooks', 'pre-commit'), path.join(repo, '.GIT.', 'config'), path.relative(linked, path.join(repo, '.git', 'config'))]) {
+    const r = runHook(linked, 'guard.mjs', write$('Write', file));
+    assert.ok(denied(r), `${file} was allowed from the linked worktree`);
+    assert.match(r.stderr, /\.git/);
+  }
+  const outside = tempDir(t);
+  try {
+    fs.symlinkSync(path.join(repo, '.git'), path.join(outside, 'innocent'), WIN ? 'junction' : 'dir');
+  } catch (error) {
+    return t.skip(`cannot create a link here: ${error.code}`);
+  }
+  assert.ok(denied(runHook(linked, 'guard.mjs', write$('Write', path.join(outside, 'innocent', 'config')))), 'a link into .git');
+  assert.ok(silent(runHook(linked, 'guard.mjs', write$('Write', path.join(outside, 'notes.txt')))), 'an ordinary file outside the root');
+});
+
 test('guard: committed migrations are protected, new ones are not', (t) => {
   const repo = makeRepo(t, { files: { 'db/migrations/0001_init.sql': 'create table a();\n' } });
   assert.ok(denied(runHook(repo, 'guard.mjs', write$('Edit', 'db/migrations/0001_init.sql'))));

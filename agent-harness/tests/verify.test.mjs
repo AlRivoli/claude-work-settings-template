@@ -149,7 +149,7 @@ describe('verify', { concurrency: 4, timeout: 600_000 }, () => {
 
   it('FAIL: an alias of a protected path is not denied', async () => {
     const repo = copy();
-    edit(repo, '.claude/hooks/lib.mjs', (t) => t.replace("if (target.forms.some((f) => f.split('/').includes('.git'))) return", 'if (false) return'));
+    edit(repo, '.claude/hooks/lib.mjs', (t) => t.replace('if (inGitFolder(target.forms)) return', 'if (false) return'));
     commitAll(repo);
     const r = await expectOnly(repo, 'S4');
     assert.match(r.stdout, /alias "\.git/);

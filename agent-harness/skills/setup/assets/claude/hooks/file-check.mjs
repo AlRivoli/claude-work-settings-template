@@ -3,7 +3,7 @@
 // checks for its extension. Silent when green; when red, exit 2 and the failing output, cut and fenced.
 // A tool that is not installed is skipped here (verify reports it): this hook never blocks on a missing tool.
 import path from 'node:path';
-import { ConfigError, ROOT, WRITE_TOOLS, allowedPrograms, fence, isEnvSecret, loadConfig, readHookInput, resolveTarget, runProgram, sanitize, sessionCwd, withFile } from './lib.mjs';
+import { ConfigError, ROOT, WRITE_TOOLS, allowedPrograms, fence, inGitFolder, isEnvSecret, loadConfig, readHookInput, resolveTarget, runProgram, sanitize, sessionCwd, withFile } from './lib.mjs';
 
 const TIMEOUT_MS = 60_000;
 
@@ -15,7 +15,7 @@ try {
   const target = resolveTarget(raw, ROOT, sessionCwd(hook) ?? ROOT);
   // Outside the repo, under .git, a secret file or a path the guard would have denied: nothing to check.
   if (target.problem || !target.exists || !target.realRel || target.basenames.some(isEnvSecret)) process.exit(0);
-  if (target.forms.some((f) => f.split('/').includes('.git'))) process.exit(0);
+  if (inGitFolder(target.forms)) process.exit(0);
 
   let config;
   try {
