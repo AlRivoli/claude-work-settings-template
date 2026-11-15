@@ -242,7 +242,9 @@ test('file check: a file name that looks like an option is passed as ./-name', (
 // ----------------------------------------------------------------------------------------------------- S6 stop
 
 const stop = (repo, { active = false, id = sessionId(), env = {} } = {}) => runHook(repo, 'stop-check.mjs', { session_id: id, stop_hook_active: active, hook_event_name: 'Stop' }, env);
-const counterOf = (repo, id, tmp = os.tmpdir()) => path.join(stopCounterDir(tmp), `${crypto.createHash('sha256').update(`${repo}\0${id}`).digest('hex').slice(0, 32)}.json`);
+// A private counter folder for a test: XDG_RUNTIME_DIR on POSIX, the temp folder on Windows.
+const isolated = (tmp) => ({ TMP: tmp, TEMP: tmp, TMPDIR: tmp, XDG_RUNTIME_DIR: tmp });
+const counterOf = (repo, id, tmp) => path.join(tmp ? stopCounterDir({ tmp, runtime: tmp }) : stopCounterDir(), `${crypto.createHash('sha256').update(`${repo}\0${id}`).digest('hex').slice(0, 32)}.json`);
 
 test('stop: green and clean lets the turn end silently', (t) => {
   const repo = makeRepo(t);
@@ -396,9 +398,9 @@ test('stop: when git cannot list the changes (no commit yet), the turn is blocke
 test('stop: the attempt counter is never written through a link', (t) => {
   const repo = makeRepo(t);
   const tmp = tempDir(t, 'agent-harness-tmp-');
-  const env = { FAKE_CHECK: 'red', TMP: tmp, TEMP: tmp, TMPDIR: tmp };
+  const env = { FAKE_CHECK: 'red', ...isolated(tmp) };
   const id = sessionId();
-  fs.mkdirSync(stopCounterDir(tmp), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(stopCounterDir({ tmp, runtime: tmp }), { recursive: true, mode: 0o700 });
   const victim = write(tempDir(t), 'victim.txt', 'untouched\n');
   try {
     fs.symlinkSync(victim, counterOf(repo, id, tmp), 'file');
@@ -409,12 +411,12 @@ test('stop: the attempt counter is never written through a link', (t) => {
   assert.equal(fs.readFileSync(victim, 'utf8'), 'untouched\n');
 });
 
-test('stop: the counter folder is per user and private; a folder that is a link or open to others is not used', { skip: WIN && 'POSIX only: the Windows temp folder is already per user' }, (t) => {
+test('stop: the counter folder is private (XDG_RUNTIME_DIR or ~/.cache); a folder that is a link or open to others is not used', { skip: WIN && 'POSIX only: the Windows temp folder is already per user' }, (t) => {
   const repo = makeRepo(t);
   const tmp = tempDir(t, 'agent-harness-tmp-');
-  const env = { FAKE_CHECK: 'red', TMP: tmp, TEMP: tmp, TMPDIR: tmp };
-  const dir = stopCounterDir(tmp);
-  assert.ok(path.basename(dir).endsWith(`-${process.getuid()}`));
+  const env = { FAKE_CHECK: 'red', ...isolated(tmp) };
+  const dir = stopCounterDir({ tmp, runtime: tmp });
+  assert.equal(dir, path.join(tmp, 'agent-harness'));
   const id = sessionId();
   assert.equal(stop(repo, { id, env }).status, 2);
   assert.equal(fs.statSync(dir).mode & 0o777, 0o700);

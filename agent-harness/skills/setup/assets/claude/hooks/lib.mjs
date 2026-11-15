@@ -579,10 +579,15 @@ export function failedSteps(output) {
 }
 
 /**
- * The folder of the Stop attempt counters. On POSIX the temp folder is shared, so each user gets its own, named
- * after the uid; on Windows the temp folder is already per user.
+ * The folder of the Stop attempt counters. On POSIX the temp folder is shared, and a predictable name there can be
+ * taken first by another user: the counters go in $XDG_RUNTIME_DIR (per user, set by the login session) or else in
+ * ~/.cache. On Windows the temp folder is already per user. The caller checks owner and mode before using it.
  */
-export const stopCounterDir = (tmp = os.tmpdir()) => path.join(tmp, process.getuid ? `agent-harness-stop-${process.getuid()}` : 'agent-harness-stop');
+export function stopCounterDir({ platform = process.platform, tmp = os.tmpdir(), home = os.homedir(), runtime = process.env.XDG_RUNTIME_DIR } = {}) {
+  if (platform === 'win32') return path.win32.join(tmp, 'agent-harness-stop');
+  if (typeof runtime === 'string' && path.posix.isAbsolute(runtime)) return path.posix.join(runtime, 'agent-harness');
+  return path.posix.join(home, '.cache', 'agent-harness');
+}
 
 /** The JSON object a hook receives on stdin. Throws on anything else. */
 export function readHookInput() {

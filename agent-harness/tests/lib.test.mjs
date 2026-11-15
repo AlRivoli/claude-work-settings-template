@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  ConfigError, FENCE_CLOSE, FENCE_OPEN, HOOK_TIMEOUT_S, committedInHead, failedSteps, fence, globMatch, hookDeadline, protectionReason, resolveProgram, resolveTarget, runProgram, sanitize, validateConfig,
+  ConfigError, FENCE_CLOSE, FENCE_OPEN, HOOK_TIMEOUT_S, committedInHead, failedSteps, fence, globMatch, hookDeadline, protectionReason, resolveProgram, resolveTarget, runProgram, sanitize, stopCounterDir, validateConfig,
 } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
 import { ASSETS, WIN, baseConfig, git, makeRepo, tempDir, write } from './helpers.mjs';
@@ -219,4 +219,13 @@ test('timeouts: the HEAD lookup follows every folder whose name matches without 
   assert.equal(committedInHead('mig/0001_a.sql', repo, Date.now() + 5_000), true);
   assert.equal(committedInHead('mig/0002_b.sql', repo, Date.now() + 5_000), true, 'the second folder was not explored');
   assert.equal(committedInHead('mig/0003_c.sql', repo, Date.now() + 5_000), false);
+});
+
+test('stop counter folder: never a predictable name in a shared temp on POSIX; the user temp on Windows', () => {
+  const posix = { platform: 'linux', tmp: '/tmp', home: '/home/u' };
+  assert.equal(stopCounterDir({ ...posix, runtime: '/run/user/1000' }), '/run/user/1000/agent-harness');
+  assert.equal(stopCounterDir({ ...posix, runtime: '' }), '/home/u/.cache/agent-harness');
+  assert.equal(stopCounterDir({ ...posix, runtime: 'relative/dir' }), '/home/u/.cache/agent-harness', 'a relative XDG_RUNTIME_DIR is ignored');
+  assert.equal(stopCounterDir({ platform: 'darwin', tmp: '/var/folders/x', home: '/Users/u', runtime: undefined }), '/Users/u/.cache/agent-harness');
+  assert.equal(stopCounterDir({ platform: 'win32', tmp: 'C:/Temp/u', home: 'C:/Home/u', runtime: undefined }), path.win32.join('C:/Temp/u', 'agent-harness-stop'));
 });
