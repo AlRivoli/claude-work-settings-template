@@ -430,3 +430,12 @@ test('stop: the counter folder is per user and private; a folder that is a link 
   assert.equal(stop(repo, { id: sessionId(), env }).status, 2);
   assert.deepEqual(fs.readdirSync(dir), [], 'the counter was written into a folder open to others');
 });
+
+test('read guard: a Grep glob is judged piece by piece, split on spaces and commas as the tool splits it', (t) => {
+  const repo = makeRepo(t);
+  const grep = (glob) => runHook(repo, 'guard.mjs', { tool_name: 'Grep', tool_input: { pattern: 'KEY', glob } });
+  for (const glob of ['*.ts,.env.bak', '*.ts .env.bak', '*.ts,.env.local', '*.ts .env', '*.{ts,js} .env', 'src/**,.env', '*.ts,.envrc', '*.ts\t.env']) {
+    assert.ok(denied(grep(glob)), `Grep glob ${JSON.stringify(glob)} was allowed`);
+  }
+  for (const glob of ['*.ts,*.js', '*.{ts,tsx} *.md', ' *.ts ', '.env.example,*.ts']) assert.ok(silent(grep(glob)), `Grep glob ${JSON.stringify(glob)} was denied`);
+});

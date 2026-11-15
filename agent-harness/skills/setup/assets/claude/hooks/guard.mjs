@@ -61,7 +61,10 @@ function checkRead(tool, input, cwd) {
   const pattern = tool === 'Glob' ? input.pattern : input.glob;
   if (pattern !== undefined && pattern !== null) {
     if (typeof pattern !== 'string') deny(`${tool}: pattern non valido, negato per prudenza.`);
-    if (patternNamesEnv(pattern, { wildcards: tool === 'Grep' })) deny(`${tool} negato sul pattern ${shown(pattern)}: i file .env ${ENV_DENIED}`);
+    // Grep splits its glob on whitespace, then splits each piece without braces on commas, and hands every piece to
+    // ripgrep as its own --glob: each one is judged on its own.
+    const pieces = tool === 'Grep' ? pattern.split(/\s+/).filter(Boolean).flatMap((p) => (p.includes('{') ? [p] : p.split(',').filter(Boolean))) : [pattern];
+    if (pieces.some((p) => patternNamesEnv(p, { wildcards: tool === 'Grep' }))) deny(`${tool} negato sul pattern ${shown(pattern)}: i file .env ${ENV_DENIED}`);
   }
 }
 
