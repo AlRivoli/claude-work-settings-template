@@ -382,13 +382,17 @@ const SANDBOX_GIT = (noHooks) => [`core.hooksPath=${noHooks}`, 'commit.gpgsign=f
   'user.email=verify@example.invalid', 'core.autocrlf=false', 'core.quotepath=off'];
 
 // Credential files that are not .env or key files: they stay out of the temporary copy too.
-const CREDENTIAL_NAMES = ['.npmrc', '.pypirc', '.netrc', '_netrc', '.git-credentials', '.pgpass', 'credentials.json', '*.tfvars', '*.tfvars.json'];
+const CREDENTIAL_NAMES = ['.npmrc', '.pypirc', '.netrc', '_netrc', '.git-credentials', '.pgpass', 'credentials', 'credentials.json', 'kubeconfig',
+  '*.tfvars', '*.tfvars.json', '*.ovpn'];
+// Credential files known by their folder rather than by their name alone.
+const CREDENTIAL_PATHS = ['**/.docker/config.json', '**/.kube/config'];
+const SIGNALS = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
 
 /** A temporary copy of the repo's files (no secrets), committed, with node_modules and .venv linked. */
 export function makeSandbox(root) {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-harness-verify-')));
   const box = { base, dir: path.join(base, 'repo'), noHooks: path.join(base, 'no-hooks'), links: [] };
-  // Ctrl+C or a kill during the probes: remove the copy and unlink node_modules/.venv before leaving.
+  // Ctrl+C, a kill or a closed terminal during the probes: remove the copy and unlink node_modules/.venv first.
   box.onSignal = (signal) => {
     for (const child of running) child.kill();
     try {
@@ -396,9 +400,9 @@ export function makeSandbox(root) {
     } catch (error) {
       console.error(`agent-harness verify: interrotto, ma la copia temporanea non si cancella (${error.code}): cerca agent-harness-verify-* nella cartella temporanea.`);
     }
-    process.exit(signal === 'SIGTERM' ? 143 : 130);
+    process.exit(SIGNALS[signal] ?? 130);
   };
-  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, box.onSignal);
+  for (const signal of Object.keys(SIGNALS)) process.on(signal, box.onSignal);
   try {
     fillSandbox(root, box);
   } catch (error) {
@@ -415,7 +419,8 @@ function fillSandbox(root, box) {
   if (files.status !== 0) throw new Fatal('git ls-files non risponde.');
   for (const rel of new Set(files.stdout.split('\0').filter(Boolean))) {
     const name = canonical(path.posix.basename(rel));
-    if (isEnvSecret(name) || [...KEY_NAMES, ...CREDENTIAL_NAMES].some((g) => globMatch(g, name))) continue; // never copy a secret to temp
+    // never copy a secret to temp
+    if (isEnvSecret(name) || [...KEY_NAMES, ...CREDENTIAL_NAMES].some((g) => globMatch(g, name)) || CREDENTIAL_PATHS.some((g) => globMatch(g, canonical(rel)))) continue;
     const from = path.join(root, ...rel.split('/'));
     if (!fs.lstatSync(from, { throwIfNoEntry: false })?.isFile()) continue;
     const to = path.join(box.dir, ...rel.split('/'));
@@ -454,7 +459,7 @@ function removeLink(file) {
 
 /** Links first, so the recursive removal can never walk into the real node_modules or .venv. */
 export function removeSandbox(box) {
-  for (const signal of ['SIGINT', 'SIGTERM']) process.off(signal, box.onSignal);
+  for (const signal of Object.keys(SIGNALS)) process.off(signal, box.onSignal);
   for (const link of box.links) removeLink(link);
   fs.rmSync(box.base, { recursive: true, force: true, maxRetries: 5 });
 }

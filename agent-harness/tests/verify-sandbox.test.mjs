@@ -11,7 +11,8 @@ import { PLUGIN, makeRepo, tempDir, write } from './helpers.mjs';
 const VERIFY = path.join(PLUGIN, 'skills', 'verify', 'scripts', 'verify.mjs');
 
 test('verify sandbox: credential files never reach the temporary copy', (t) => {
-  const credentials = ['.npmrc', '.pypirc', '.netrc', '_netrc', '.git-credentials', '.pgpass', 'credentials.json', 'infra/prod.tfvars', 'infra/prod.tfvars.json', '.env.local', 'certs/server.key'];
+  const credentials = ['.npmrc', '.pypirc', '.netrc', '_netrc', '.git-credentials', '.pgpass', 'credentials.json', 'infra/prod.tfvars', 'infra/prod.tfvars.json', '.env.local', 'certs/server.key',
+    'credentials', '.aws/credentials', '.docker/config.json', 'deploy/.docker/config.json', 'kubeconfig', '.kube/config', 'ops/.kube/config', 'vpn/office.ovpn'];
   const repo = makeRepo(t, { files: Object.fromEntries(credentials.map((rel) => [rel, 'token=placeholder\n'])) });
   const box = makeSandbox(repo);
   try {
@@ -23,7 +24,7 @@ test('verify sandbox: credential files never reach the temporary copy', (t) => {
   assert.ok(!fs.existsSync(box.base));
 });
 
-test('verify sandbox: an interrupt removes the copy and the node_modules link, never the real node_modules', (t) => {
+for (const [signal, code] of [['SIGINT', 130], ['SIGHUP', 129]]) test(`verify sandbox: ${signal} removes the copy and the node_modules link, never the real node_modules`, (t) => {
   const repo = makeRepo(t, { files: { '.gitignore': 'node_modules/\n' } });
   write(repo, 'node_modules/keep/index.js', 'module.exports = 1;\n');
   const tmp = tempDir(t, 'agent-harness-tmp-');
@@ -34,7 +35,7 @@ const os = require('node:os');
 const timer = setInterval(() => {
   if (fs.readdirSync(os.tmpdir()).some((n) => n.startsWith('agent-harness-verify-'))) {
     clearInterval(timer);
-    process.emit('SIGINT', 'SIGINT');
+    process.emit('${signal}', '${signal}');
   }
 }, 20);
 timer.unref();
@@ -45,7 +46,7 @@ timer.unref();
     timeout: 300_000,
     env: { ...process.env, TMP: tmp, TEMP: tmp, TMPDIR: tmp, GIT_TERMINAL_PROMPT: '0' },
   });
-  assert.equal(r.status, 130, `verify ended with ${r.status}: ${r.stderr}`);
+  assert.equal(r.status, code, `verify ended with ${r.status}: ${r.stderr}`);
   assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.startsWith('agent-harness-verify-')), [], 'the temporary copy was left behind');
   assert.ok(fs.existsSync(path.join(repo, 'node_modules', 'keep', 'index.js')), 'the real node_modules was touched');
 });
