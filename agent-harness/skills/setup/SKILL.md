@@ -53,6 +53,6 @@ argument-hint: "[numeri degli strati, es. 1 2 3; vuoto = propone quelli mancanti
    - gli strati saltati e il perché;
    - i passi che restano all'umano:
      - S8: `git config core.hooksPath .githooks`;
-     - S9: sostituire `@OWNER` in `CODEOWNERS`, proteggere il ramo principale e richiedere la revisione dei code owner;
+     - S9: sostituire `@OWNER` in `CODEOWNERS`, proteggere il ramo principale, rendere obbligatori il job `check` e la revisione dei code owner. Il job `protected-files` è informativo, non un gate; su GitLab Free non c'è approvazione dei code owner, quindi resta solo la revisione di una persona;
      - S4–S7: gli hook valgono dalla prossima sessione o dopo averli rivisti in `/hooks`;
      - controllare tutto con `/agent-harness:verify`.

@@ -33,11 +33,13 @@ Ogni strato chiude un modo preciso in cui l'agente sbaglia. `apply-layer.mjs <N>
 - **S8.** Lo attiva l'umano con `git config core.hooksPath .githooks`. In un worktree collegato quella configurazione è condivisa: decide l'umano.
 - **S9.**
   - GitHub: action fissate per SHA con la versione in commento, `permissions: contents: read`, nessun segreto; Dependabot aggiorna i pin.
-  - GitLab: immagini fissate per digest, con la data accanto al pin, aggiornate a mano.
-  - Il gate sugli indebolimenti gira contro il merge-base.
-  - Il job `protected-files` prende script e regole dal ramo base e non esegue codice della PR. Se la PR cambia un file protetto, anche con un commit fatto da Bash, fallisce apposta: quel cambio lo approva una persona.
-  - `CODEOWNERS` elenca i file protetti con il segnaposto `@OWNER`: sostituiscilo con una persona o un team.
-  - Passo umano, il plugin non può farlo: proteggi il ramo principale e richiedi la revisione dei code owner (GitLab: approvazione dei code owner, piano Premium). Senza, `CODEOWNERS` non blocca niente.
-  - Rendi obbligatori il job `check` e la revisione dei code owner, non `protected-files`: resta rosso per tutta la vita di una PR che tocca un file protetto (anche quelle di Dependabot), e da obbligatorio bloccherebbe il merge anche dopo il sì. Su GitLab, con «Pipelines must succeed» attivo succede lo stesso: decidi tu come gestirlo.
+  - GitLab: immagini fissate per digest, con la data accanto al pin, aggiornate a mano. GitLab non ha un Dependabot integrato: per gli aggiornamenti automatici di solito si usa Renovate.
+  - Il gate sugli indebolimenti gira contro il merge-base e rifiuta (exit 2) un percorso che differisce da un file protetto solo per maiuscole o per un punto finale.
+  - Il job `protected-files` prende script e regole dal ramo base e non esegue codice della PR. È informativo, non un gate: lo definisce il file della CI della PR stessa, che quindi può cambiarlo. Se la PR tocca un file protetto, anche con un commit fatto da Bash, fallisce apposta per indicarlo a chi rivede.
+  - Il gate vero è `CODEOWNERS` più la protezione del ramo con la revisione dei code owner obbligatoria. `CODEOWNERS` elenca i file protetti con il segnaposto `@OWNER`: sostituiscilo con una persona o un team.
+  - Passo umano, il plugin non può farlo: proteggi il ramo principale e rendi obbligatori il job `check` e la revisione dei code owner. Senza, `CODEOWNERS` non blocca niente.
+  - GitHub: non rendere obbligatorio `protected-files`. Resta rosso per tutta la vita di una PR che tocca un file protetto, anche quelle di Dependabot, e bloccherebbe il merge anche dopo il sì.
+  - GitLab: l'approvazione dei code owner esiste solo da Premium in su; su GitLab Free non c'è un gate imposto, resta solo la revisione di una persona. Il job ha `allow_failure` con `exit_codes: [1]`: «serve un'approvazione» è un avviso, così «Pipelines must succeed» non blocca il merge, mentre «non posso giudicare» (exit 2) resta rosso.
+  - Da valutare, non verificato: i ruleset di GitHub con «require workflows» e, su GitLab, le pipeline execution policy o le pipeline di compliance possono imporre un job che la PR non può cambiare.
 - **S10.** `/adversarial-review` lancia prima il passo deterministico, poi un subagent che ha solo Read, Grep e Glob.
 - **S11.** La procedura è `/agent-harness:learn`.

@@ -26,9 +26,10 @@ weakening:
     - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - node .claude/hooks/weakening.mjs --base FETCH_HEAD
 
-# Protected files changed by the merge request, judged by the scripts and rules of the target branch: no code of the
-# merge request runs here, so the change under review cannot loosen the step that judges it. It fails on purpose
-# when a protected file changes; the approval is the code owners' (.gitlab/CODEOWNERS).
+# Protected files changed by the merge request, judged by the scripts and rules of the target branch, in a job where
+# no code of the merge request runs. It is informative, not a gate: this job is defined by the .gitlab-ci.yml of the
+# merge request itself, which can change it. The gate is .gitlab/CODEOWNERS with code owner approval (Premium and
+# up); on GitLab Free there is no enforced gate, only the review of a person.
 protected-files:
   # node 22 on Debian bookworm, with git · pinned: 2026-11-14
   image: node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb

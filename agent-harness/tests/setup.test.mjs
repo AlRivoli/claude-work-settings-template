@@ -229,6 +229,24 @@ test('structure: no text placeholder is left, and every protection says what to 
   for (const rule of protectionRules(config)) assert.ok(rule.reason.length >= 40 && rule.reason.length <= 500, `${rule.glob}: reason of ${rule.reason.length} characters`);
 });
 
+test('structure: the docs call protected-files informative and name the real gate, per platform', () => {
+  const read = (...rel) => fs.readFileSync(path.join(PLUGIN, ...rel), 'utf8');
+  for (const rel of [['ci', 'github', 'harness.yml'], ['ci', 'gitlab', 'gitlab-ci.yml']]) {
+    const text = read('skills', 'setup', 'assets', ...rel);
+    assert.doesNotMatch(text, /cannot loosen the step that judges it/, `${rel.join('/')} overstates the job`);
+    assert.match(text, /informative/, `${rel.join('/')} must say the job is informative`);
+    assert.match(text, /CODEOWNERS/);
+  }
+  const layers = read('skills', 'setup', 'references', 'layers.md');
+  const s9 = layers.slice(layers.indexOf('- **S9.**'), layers.indexOf('- **S10.**'));
+  assert.match(s9, /informativ/);
+  assert.match(s9, /GitLab Free/);
+  assert.match(s9, /Renovate/);
+  assert.match(s9, /exit_codes/);
+  for (const line of s9.split('\n').filter((l) => /GitLab/.test(l) && /Dependabot/.test(l))) assert.match(line, /non ha un Dependabot/, `GitLab has no native Dependabot: ${line}`);
+  for (const doc of [read('README.md'), read('skills', 'setup', 'SKILL.md')]) assert.match(doc, /informativ/);
+});
+
 test('structure: the commands the skills name exist in the plugin', () => {
   const skills = fs.readdirSync(path.join(PLUGIN, 'skills'));
   for (const file of pluginFiles().filter((f) => /\.(md|mjs)$/.test(f))) {

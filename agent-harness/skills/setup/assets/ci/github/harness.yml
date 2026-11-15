@@ -30,8 +30,9 @@ jobs:
         run: node .claude/hooks/weakening.mjs --base "origin/$BASE_REF"
 
   # Protected files changed by the pull request, judged by the scripts and rules of the base branch, in a job where
-  # no code of the pull request runs: the change under review cannot loosen the step that judges it. It fails on
-  # purpose when a protected file changes; the approval is the code owners' review (.github/CODEOWNERS).
+  # no code of the pull request runs. It is informative, not a gate: this job is defined by the workflow file of the
+  # pull request itself, which can change it. It fails on purpose when a protected file changes, to point the
+  # reviewer at it. The gate is .github/CODEOWNERS plus branch protection that requires a code owner review.
   protected-files:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
