@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DIFF_FLAGS, ROOT, canonical, globMatch, runProgram, sanitize } from './lib.mjs';
+import { DIFF_FLAGS, ROOT, canonical, globMatch, runProgram, sanitize, timeLeft } from './lib.mjs';
 
 // Harness files name the very markers they look for, and prose (an audit report, the harness log) may quote them:
 // neither is scanned.
@@ -102,11 +102,11 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {
 }
 
 const MAX_UNTRACKED_BYTES = 1024 * 1024;
-const git = (root, args) => runProgram(['git', '-c', 'core.quotepath=off', ...args], { root, allowed: new Set(['git']), timeoutMs: 60_000 });
+const git = (root, args, deadline = Infinity) => runProgram(['git', '-c', 'core.quotepath=off', ...args], { root, allowed: new Set(['git']), timeoutMs: timeLeft(deadline, 60_000) });
 
 /** A diff that adds every line of the untracked files (up to 1 MiB each). A NUL byte does not exempt a file. */
-function untrackedAsDiff(root) {
-  const r = git(root, ['ls-files', '--others', '--exclude-standard', '-z']);
+function untrackedAsDiff(root, deadline) {
+  const r = git(root, ['ls-files', '--others', '--exclude-standard', '-z'], deadline);
   if (r.status !== 0) throw new Error('git ls-files failed');
   let diff = '';
   for (const rel of r.output.split('\0').filter(Boolean)) {
@@ -119,11 +119,11 @@ function untrackedAsDiff(root) {
   return diff;
 }
 
-/** Findings in the working tree and the untracked files against HEAD. Throws when git cannot answer. */
-export function workingTreeFindings(root = ROOT) {
-  const r = git(root, ['diff', 'HEAD', ...DIFF_FLAGS]);
+/** Findings in the working tree and the untracked files against HEAD. Throws when git cannot answer by `deadline`. */
+export function workingTreeFindings(root = ROOT, deadline = Infinity) {
+  const r = git(root, ['diff', 'HEAD', ...DIFF_FLAGS], deadline);
   if (r.status !== 0) throw new Error('git diff failed');
-  return scanDiff(r.output + untrackedAsDiff(root));
+  return scanDiff(r.output + untrackedAsDiff(root, deadline));
 }
 
 /** Findings from the merge-base of `base` and HEAD up to HEAD. Throws when git cannot answer. */

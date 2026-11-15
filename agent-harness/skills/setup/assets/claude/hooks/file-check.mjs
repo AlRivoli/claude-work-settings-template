@@ -3,9 +3,10 @@
 // checks for its extension. Silent when green; when red, exit 2 and the failing output, cut and fenced.
 // A tool that is not installed is skipped here (verify reports it): this hook never blocks on a missing tool.
 import path from 'node:path';
-import { ConfigError, ROOT, WRITE_TOOLS, allowedPrograms, fence, inGitFolder, isEnvSecret, loadConfig, readHookInput, resolveTarget, runProgram, sanitize, sessionCwd, withFile } from './lib.mjs';
+import { ConfigError, ROOT, WRITE_TOOLS, allowedPrograms, fence, hookDeadline, inGitFolder, isEnvSecret, loadConfig, readHookInput, resolveTarget, runProgram, sanitize, sessionCwd, timeLeft, withFile } from './lib.mjs';
 
-const TIMEOUT_MS = 60_000;
+const DEADLINE = hookDeadline('fileCheck');
+const TOOL_CAP_MS = 60_000;
 
 try {
   const hook = readHookInput();
@@ -33,11 +34,11 @@ try {
   const failures = [];
   for (const c of checks) {
     if (c.fix) {
-      const r = runProgram(withFile(c.fix, target.realRel), { root: ROOT, allowed, timeoutMs: TIMEOUT_MS });
+      const r = runProgram(withFile(c.fix, target.realRel), { root: ROOT, allowed, timeoutMs: timeLeft(DEADLINE, TOOL_CAP_MS) });
       if (r.missing) continue;
     }
     if (c.check) {
-      const r = runProgram(withFile(c.check, target.realRel), { root: ROOT, allowed, timeoutMs: TIMEOUT_MS });
+      const r = runProgram(withFile(c.check, target.realRel), { root: ROOT, allowed, timeoutMs: timeLeft(DEADLINE, TOOL_CAP_MS) });
       if (r.missing) continue;
       if (r.status !== 0) failures.push(`[${c.name}]\n${r.output}`);
     }

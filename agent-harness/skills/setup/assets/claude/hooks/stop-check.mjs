@@ -10,12 +10,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ConfigError, ROOT, allowedPrograms, canonical, committedFiles, failedSteps, fence, globMatch, loadConfig, protectionRules, readHookInput, runProgram, sanitize } from './lib.mjs';
+import { ConfigError, ROOT, allowedPrograms, canonical, committedFiles, failedSteps, fence, globMatch, hookDeadline, loadConfig, protectionRules, readHookInput, runProgram, sanitize, timeLeft } from './lib.mjs';
 import { workingTreeFindings, formatFinding } from './weakening.mjs';
 
-// Below the 900 s hook timeout in settings.json: a check that runs out of time is reported RED by this hook
-// instead of being killed by Claude Code without a word.
-const CHECK_TIMEOUT_MS = 13 * 60_000;
+// git and the check share one budget that ends before the hook timeout in settings.json: a check that runs out of
+// time is reported RED by this hook instead of being killed by Claude Code without a word.
+const DEADLINE = hookDeadline('stop');
+const GIT_CAP_MS = 60_000;
 const NOT_YOURS = 'Non annullare modifiche che non hai fatto tu: fermati e chiedi all\'umano.';
 // Written on purpose by the audit script, through Bash: not a sign of tampering.
 const STATUS_FILE = '.claude/harness-status.json';
@@ -48,7 +49,7 @@ function writeAttempts(file, attempts) {
 
 /** Files that differ from HEAD (tracked, staged or not, and untracked), or null when git cannot say. */
 function changedFiles() {
-  const git = (args) => runProgram(['git', '-c', 'core.quotepath=off', ...args], { root: ROOT, allowed: new Set(['git']), timeoutMs: 60_000 });
+  const git = (args) => runProgram(['git', '-c', 'core.quotepath=off', ...args], { root: ROOT, allowed: new Set(['git']), timeoutMs: timeLeft(DEADLINE, GIT_CAP_MS) });
   if (git(['rev-parse', '--verify', '-q', 'HEAD']).status !== 0) return null;
   const tracked = git(['diff', '--name-only', '-z', 'HEAD']);
   const untracked = git(['ls-files', '--others', '--exclude-standard', '-z']);
@@ -65,19 +66,19 @@ function problems(config) {
     found.push('git non sa dire cosa è cambiato rispetto a HEAD (il repo non ha ancora un commit, oppure git non risponde): file protetti e indebolimenti non controllati, il turno resta aperto. Se il repo non ha commit, chiedi all\'umano di farne uno.');
   } else {
     const rules = protectionRules(config);
-    const committed = committedFiles(ROOT);
+    const committed = committedFiles(ROOT, timeLeft(DEADLINE, GIT_CAP_MS));
     const touched = changed.filter((rel) => {
       const form = canonical(rel);
       // A new migration is fine; changing one that HEAD already has is not.
       return form !== STATUS_FILE && rules.some((r) => globMatch(r.glob, form) && (!r.onlyIfCommitted || !committed || committed.has(form)));
     });
     if (touched.length > 0) found.push(`File protetti diversi da HEAD:\n${fence(touched.join('\n'), config.output)}\n${NOT_YOURS}`);
-    const weak = workingTreeFindings(ROOT);
+    const weak = workingTreeFindings(ROOT, DEADLINE);
     if (weak.length > 0) {
       found.push(`Il diff indebolisce i controlli:\n${fence(weak.map(formatFinding).join('\n'), config.output)}\nTogli il marcatore e correggi il codice o il test. Se non l'hai aggiunto tu: ${NOT_YOURS.toLowerCase()}`);
     }
   }
-  const run = runProgram(config.check.argv, { root: ROOT, allowed: allowedPrograms(config), timeoutMs: CHECK_TIMEOUT_MS });
+  const run = runProgram(config.check.argv, { root: ROOT, allowed: allowedPrograms(config), timeoutMs: timeLeft(DEADLINE) });
   if (run.status !== 0) {
     found.push(`Check unico ROSSO (${config.check.argv.join(' ')}):\n${fence(failedSteps(run.output), config.output)}\nCorreggi il codice, non il check.`);
   }

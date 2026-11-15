@@ -6,9 +6,11 @@
 // which would skip the permission rules and any other PreToolUse hook. Any doubt denies.
 import path from 'node:path';
 import {
-  ConfigError, ENV_PROBES, GIT_REASON, ROOT, WRITE_TOOLS, canonical, expandBraces, globMatch, inGitFolder, isEnvSecret, loadConfig, protectionReason, readHookInput, resolveTarget, sanitize, sessionCwd,
+  ConfigError, ENV_PROBES, GIT_REASON, ROOT, WRITE_TOOLS, canonical, expandBraces, globMatch, hookDeadline, inGitFolder, isEnvSecret, loadConfig, protectionReason, readHookInput, resolveTarget, sanitize, sessionCwd,
 } from './lib.mjs';
 
+// Taken at start: Node startup and the config load count against the hook timeout too.
+const DEADLINE = hookDeadline('guard');
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob']);
 
 function deny(message) {
@@ -82,7 +84,7 @@ function checkWrite(tool, input, cwd) {
     if (error instanceof ConfigError) deny(`scrittura negata: ${error.message}\nChiedi all'umano di correggere .claude/harness.json.`);
     throw error;
   }
-  const reason = protectionReason(target, config, ROOT);
+  const reason = protectionReason(target, config, ROOT, DEADLINE);
   if (reason) deny(`${shown(target.realRel ?? raw)} è protetto. ${reason}`);
 }
 

@@ -4,8 +4,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { ConfigError, FENCE_CLOSE, FENCE_OPEN, failedSteps, fence, globMatch, resolveProgram, runProgram, validateConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
-import { ASSETS, WIN, baseConfig, tempDir, write } from './helpers.mjs';
+import {
+  ConfigError, FENCE_CLOSE, FENCE_OPEN, HOOK_TIMEOUT_S, committedInHead, failedSteps, fence, globMatch, hookDeadline, protectionReason, resolveProgram, resolveTarget, runProgram, validateConfig,
+} from '../skills/setup/assets/claude/hooks/lib.mjs';
+import { SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
+import { ASSETS, WIN, baseConfig, makeRepo, tempDir, write } from './helpers.mjs';
 
 test('glob: ** spans folders, * and ? stay in one, braces expand, case is ignored', () => {
   assert.ok(globMatch('**/tsconfig.json', 'tsconfig.json'));
@@ -159,4 +162,41 @@ test('config: the profiles protect every test-runner configuration that can swit
   for (const rel of ['vite.config.ts', 'apps/web/vite.config.mjs', '.mocharc.yml', '.mocharc.json', 'packages/a/.mocharc.cjs']) assert.ok(covered(node, rel), rel);
   const python = load('harness.python.json');
   for (const rel of ['.pytest.ini', 'pytest.ini', 'tox.ini', 'setup.cfg', 'conftest.py', 'tests/conftest.py', 'tests/unit/conftest.py']) assert.ok(covered(python, rel), rel);
+});
+
+// --------------------------------------------------------------------------------------------- timeouts (fail closed)
+
+test('timeouts: the settings use the hook timeouts of lib.mjs, and every hook stops its own work before them', () => {
+  const registered = Object.values(SETTINGS_FRAGMENTS).flatMap((f) => Object.values(f.hooks).flat()).flatMap((e) => e.hooks);
+  const of = (script) => registered.filter((h) => h.command.endsWith(`/${script}"`)).map((h) => h.timeout);
+  assert.deepEqual([...new Set(of('guard.mjs'))], [HOOK_TIMEOUT_S.guard]);
+  assert.deepEqual(of('file-check.mjs'), [HOOK_TIMEOUT_S.fileCheck]);
+  assert.deepEqual(of('stop-check.mjs'), [HOOK_TIMEOUT_S.stop]);
+  for (const hook of Object.keys(HOOK_TIMEOUT_S)) {
+    const margin = Date.now() + HOOK_TIMEOUT_S[hook] * 1000 - hookDeadline(hook);
+    assert.ok(margin >= 2_000 && margin < HOOK_TIMEOUT_S[hook] * 1000 / 2, `${hook}: ${margin} ms of margin`);
+  }
+});
+
+test('timeouts: a program with no time left is not started and reads as timed out', (t) => {
+  const root = tempDir(t);
+  for (const ms of [0, -5]) {
+    const r = runProgram(['node', '-e', 'require("fs").writeFileSync("ran", "")'], { root, allowed: new Set(['node']), timeoutMs: ms });
+    assert.equal(r.status, null);
+    assert.equal(r.timedOut, true);
+  }
+  assert.ok(!fs.existsSync(path.join(root, 'ran')), 'a timeout of 0 must not mean "no timeout"');
+});
+
+test('timeouts: the HEAD lookup of one path is case-insensitive and denies when it runs out of time', (t) => {
+  const repo = makeRepo(t, { files: { 'DB/Migrations/0001_Init.sql': 'create table a();\n' } });
+  const config = validateConfig(baseConfig());
+  assert.equal(committedInHead('db/migrations/0001_init.sql', repo, Date.now() + 5_000), true);
+  assert.equal(committedInHead('db/migrations/0002_next.sql', repo, Date.now() + 5_000), false);
+  assert.equal(committedInHead('db/migrations', repo, Date.now() + 5_000), false, 'a folder is not a committed file');
+  assert.equal(committedInHead('db/migrations/0001_init.sql', repo, Date.now() - 1), null);
+  const fresh = resolveTarget('db/migrations/0002_next.sql', repo);
+  assert.equal(protectionReason(fresh, config, repo), null, 'a new migration is allowed in time');
+  assert.equal(protectionReason(fresh, config, repo, Date.now() - 1), 'migration committata', 'out of time: denied');
+  assert.equal(protectionReason(fresh, config, repo, Date.now() + 1), 'migration committata', 'a timeout mid-walk: denied');
 });

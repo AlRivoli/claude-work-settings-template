@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveProgram, validateConfig } from '../assets/claude/hooks/lib.mjs';
+import { HOOK_TIMEOUT_S, resolveProgram, validateConfig } from '../assets/claude/hooks/lib.mjs';
 
 const ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
 const asset = (rel) => fs.readFileSync(path.join(ASSETS, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -47,10 +47,10 @@ export const denyRules = () =>
   ['Read', 'Edit'].flatMap((tool) => ['./', '**/'].flatMap((prefix) => [...ENV_SECRET_NAMES, ...KEY_NAMES].map((name) => `${tool}(${prefix}${name})`)));
 
 export const SETTINGS_FRAGMENTS = {
-  4: { hooks: { PreToolUse: [{ matcher: WRITE_MATCHER, hooks: [hookCommand('guard.mjs', 10)] }] } },
-  5: { hooks: { PostToolUse: [{ matcher: WRITE_MATCHER, hooks: [hookCommand('file-check.mjs', 120)] }] } },
-  6: { hooks: { Stop: [{ hooks: [hookCommand('stop-check.mjs', 900)] }] } },
-  7: { hooks: { PreToolUse: [{ matcher: 'Read|Grep|Glob', hooks: [hookCommand('guard.mjs', 10)] }] }, deny: true },
+  4: { hooks: { PreToolUse: [{ matcher: WRITE_MATCHER, hooks: [hookCommand('guard.mjs', HOOK_TIMEOUT_S.guard)] }] } },
+  5: { hooks: { PostToolUse: [{ matcher: WRITE_MATCHER, hooks: [hookCommand('file-check.mjs', HOOK_TIMEOUT_S.fileCheck)] }] } },
+  6: { hooks: { Stop: [{ hooks: [hookCommand('stop-check.mjs', HOOK_TIMEOUT_S.stop)] }] } },
+  7: { hooks: { PreToolUse: [{ matcher: 'Read|Grep|Glob', hooks: [hookCommand('guard.mjs', HOOK_TIMEOUT_S.guard)] }] }, deny: true },
 };
 
 /** Adds a layer's hooks and deny rules to an existing settings object; keeps everything else as it is. */

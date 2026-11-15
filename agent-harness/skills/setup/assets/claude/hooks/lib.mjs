@@ -17,6 +17,18 @@ export const ROOT = (() => {
 })();
 
 export const CONFIG_FILE = '.claude/harness.json';
+
+/** Hook timeouts registered in settings.json, in seconds. Every internal budget is derived from these. */
+export const HOOK_TIMEOUT_S = { guard: 10, fileCheck: 120, stop: 900 };
+// When Claude Code kills a hook on its timeout the tool call or the turn goes on: each hook stops its own work this
+// much earlier, so a slow git or check ends in a deny or a RED, never in a silent pass.
+const HOOK_MARGIN_MS = { guard: 4_000, fileCheck: 15_000, stop: 60_000 };
+
+/** The moment a hook started now must stop waiting on children. */
+export const hookDeadline = (hook) => Date.now() + HOOK_TIMEOUT_S[hook] * 1000 - HOOK_MARGIN_MS[hook];
+
+/** Milliseconds left before `deadline`, at most `cap`; zero or less means the time is up. */
+export const timeLeft = (deadline, cap = Infinity) => Math.min(cap, deadline - Date.now());
 const MAX_CONFIG_BYTES = 64 * 1024;
 export const PROFILES = ['node-ts', 'python'];
 const CI = ['github', 'gitlab'];
@@ -347,24 +359,40 @@ export const protectionRules = (config) => [
 
 const committedCache = new Map();
 /** Canonical paths tracked in HEAD. null when git cannot answer: callers treat that as "committed" (fail closed). */
-export function committedFiles(root = ROOT) {
+export function committedFiles(root = ROOT, timeoutMs = 60_000) {
   if (!committedCache.has(root)) {
-    const r = runProgram(['git', '-c', 'core.quotepath=off', 'ls-tree', '-r', '-z', '--name-only', 'HEAD'], { root, allowed: new Set(['git']), timeoutMs: 30_000 });
+    const r = runProgram(['git', '-c', 'core.quotepath=off', 'ls-tree', '-r', '-z', '--name-only', 'HEAD'], { root, allowed: new Set(['git']), timeoutMs });
     committedCache.set(root, r.status === 0 ? new Set(r.output.split('\0').filter(Boolean).map(canonical)) : null);
   }
   return committedCache.get(root);
 }
 
-/** The reason a resolved target is protected, or null. */
-export function protectionReason(target, config, root = ROOT) {
+/**
+ * Whether one canonical repo-relative path is a file in HEAD: true, false, or null when git cannot say before
+ * `deadline` (callers deny). `ls-tree` takes no case-insensitive pathspec, so the tree is walked one level per call,
+ * matching names the way canonical() folds them: O(depth) git calls, each listing one folder.
+ */
+export function committedInHead(form, root = ROOT, deadline = Infinity) {
+  const parts = form.split('/');
+  let treePath = ''; // the real names of the folders walked so far
+  for (let i = 0; i < parts.length; i += 1) {
+    const r = runProgram(['git', '-c', 'core.quotepath=off', 'ls-tree', '-z', treePath ? `HEAD:${treePath}` : 'HEAD'], { root, allowed: new Set(['git']), timeoutMs: timeLeft(deadline, 60_000) });
+    if (r.status !== 0) return null;
+    const type = i === parts.length - 1 ? 'blob' : 'tree';
+    const entry = r.output.split('\0').map((line) => line.match(/^\d+ (\w+) [0-9a-f]+\t(.+)$/s)).find((m) => m?.[1] === type && canonical(m[2]) === parts[i]);
+    if (!entry) return false;
+    treePath = treePath ? `${treePath}/${entry[2]}` : entry[2];
+  }
+  return true;
+}
+
+/** The reason a resolved target is protected, or null. Past `deadline`, a rule that needs git denies. */
+export function protectionReason(target, config, root = ROOT, deadline = hookDeadline('guard')) {
   if (inGitFolder(target.forms)) return GIT_REASON;
   for (const rule of protectionRules(config)) {
     for (const form of target.forms) {
       if (!globMatch(rule.glob, form)) continue;
-      if (rule.onlyIfCommitted) {
-        const committed = committedFiles(root);
-        if (committed && !committed.has(form)) continue;
-      }
+      if (rule.onlyIfCommitted && committedInHead(form, root, deadline) === false) continue;
       return rule.reason;
     }
   }
@@ -436,6 +464,8 @@ export function resolveProgram(name, root = ROOT) {
 export function runProgram(argv, { root = ROOT, allowed, timeoutMs = 120_000 } = {}) {
   const [name, ...args] = argv;
   if (!allowed?.has(name)) return { status: null, output: `programma non ammesso: ${quote(name)}`, missing: false, timedOut: false };
+  // spawnSync reads a timeout of 0 as "none": a budget already spent must not turn into an unlimited run.
+  if (!(timeoutMs > 0)) return { status: null, output: `${name}: tempo scaduto`, missing: false, timedOut: true };
   const program = resolveProgram(name, root);
   if (!program) return { status: null, output: `${name}: non trovato nelle cartelle del repo né nel PATH`, missing: true, timedOut: false };
   const r = spawnSync(program.command, [...program.prefix, ...args], {
