@@ -38,5 +38,6 @@ Ogni strato chiude un modo preciso in cui l'agente sbaglia. `apply-layer.mjs <N>
   - Il job `protected-files` prende script e regole dal ramo base e non esegue codice della PR. Se la PR cambia un file protetto, anche con un commit fatto da Bash, fallisce apposta: quel cambio lo approva una persona.
   - `CODEOWNERS` elenca i file protetti con il segnaposto `@OWNER`: sostituiscilo con una persona o un team.
   - Passo umano, il plugin non può farlo: proteggi il ramo principale e richiedi la revisione dei code owner (GitLab: approvazione dei code owner, piano Premium). Senza, `CODEOWNERS` non blocca niente.
+  - Rendi obbligatori il job `check` e la revisione dei code owner, non `protected-files`: resta rosso per tutta la vita di una PR che tocca un file protetto (anche quelle di Dependabot), e da obbligatorio bloccherebbe il merge anche dopo il sì. Su GitLab, con «Pipelines must succeed» attivo succede lo stesso: decidi tu come gestirlo.
 - **S10.** `/adversarial-review` lancia prima il passo deterministico, poi un subagent che ha solo Read, Grep e Glob.
 - **S11.** La procedura è `/agent-harness:learn`.

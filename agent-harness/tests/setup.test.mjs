@@ -217,7 +217,8 @@ test('structure: no personal data or absolute paths in the plugin', () => {
 test('structure: no text placeholder is left, and every protection says what to do instead', () => {
   for (const file of pluginFiles()) {
     if (file.includes(`${path.sep}tests${path.sep}`)) continue;
-    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /TODO-[A-Z]/, path.relative(PLUGIN, file));
+    // Built by concatenation, so a grep for the placeholder prefix never matches this test.
+    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), new RegExp(`${'TODO'}-[A-Z]`), path.relative(PLUGIN, file));
   }
   const config = validateConfig(JSON.parse(fs.readFileSync(path.join(ASSETS, 'claude', 'harness.node-ts.json'), 'utf8')));
   for (const rule of protectionRules(config)) assert.ok(rule.reason.length >= 40 && rule.reason.length <= 500, `${rule.glob}: reason of ${rule.reason.length} characters`);
