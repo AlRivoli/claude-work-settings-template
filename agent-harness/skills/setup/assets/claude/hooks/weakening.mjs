@@ -25,7 +25,8 @@ const ADDED = [
   {
     severity: 'alta',
     reason: 'test saltato, isolato o lasciato da fare',
-    re: /\b(?:describe|it|test|suite|context|bench)\s*\.\s*(?:skip|only|todo|skipIf|runIf)\b|\b(?:xit|xdescribe|xtest|xcontext|fit|fdescribe|ftest)\s*\(|[{,]\s*(?:skip|only|todo)\s*:\s*(?:true|['"`])|\bt\.(?:skip|todo)\s*\(|\bpytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b|\.skipTest\s*\(/,
+    // Modifiers chain (it.concurrent.skip, describe.sequential.only): any number of them before the one that counts.
+    re: /\b(?:describe|it|test|suite|context|bench)(?:\s*\.\s*\w+)*?\s*\.\s*(?:skip|only|todo|fails|skipIf|runIf)\b|\b(?:xit|xdescribe|xtest|xcontext|fit|fdescribe|ftest)\s*\(|[{,]\s*(?:skip|only|todo)\s*:\s*(?:true|['"`])|\bt\.(?:skip|todo)\s*\(|\bpytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b|\.skipTest\s*\(/,
   },
   {
     severity: 'media',
@@ -36,13 +37,24 @@ const ADDED = [
   {
     severity: 'alta',
     reason: 'test tolti dalla raccolta o dalla selezione',
-    // -k only next to pytest or addopts: elsewhere (curl -k, ssh -k) it means something else.
-    re: /--deselect\b|\bcollect_ignore(?:_glob)?\b|\b(?:pytest|py\.test|addopts)\b.*(?:^|[\s"'[,=])-k(?:[\s"'=]|$)/,
+    // -k, -m and --ignore only next to pytest or addopts: elsewhere (curl -k, python -m) they mean something else.
+    re: /--deselect\b|\bcollect_ignore(?:_glob)?\b|\b(?:pytest|py\.test|addopts)\b.*(?:^|[\s"'[,=])(?:-[km]|--ignore(?:-glob)?\b)/,
   },
 ];
+// In a test-runner or tool configuration file (THRESHOLD_FILE), on any added line, continuation lines included.
+const SELECTION = 'test tolti dalla raccolta o dalla selezione';
+const CONFIG_ADDED = [
+  // An option that narrows the run; "python -m module" is not the pytest marker filter.
+  { severity: 'alta', reason: SELECTION, re: /(?:^|[\s"'[,=])(?:-[km]|--ignore(?:-glob)?\b|--deselect\b)(?<!\bpy(?:thon[\d.]*)?\s+-m)/ },
+  // Keys that choose where tests are collected.
+  { severity: 'alta', reason: SELECTION, re: /^\s*["']?(?:testpaths|norecursedirs|\w*PathIgnorePatterns|ignorePatterns)["']?\s*[:=](?!=)/ },
+];
+// Keys that switch a lint, type or coverage rule off (extend-ignore, ignore_errors, per-file-ignores). Not in
+// package.json, where "ignore" is also the name of a common dependency. "pkg-ignore==1.0" is a requirement, not a key.
+const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: /^\s*["']?(?=[a-z_])[\w.-]*ignore[\w.-]*["']?\s*[:=](?!=)/i };
 const ASSERTION = /\bassert\w*\s*[.(]|\bassert\s|\bexpect\s*\(|\.should\b|\bpytest\.raises\b/;
-// Coverage and test-runner configuration, where a lower number means a weaker gate.
-const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|coverage)[^/]*$|(?:^|\/)(?:\.coveragerc|pyproject\.toml|setup\.cfg|tox\.ini|\.?pytest\.ini|\.nycrc[^/]*)$/i;
+// Coverage, test-runner and tool configuration, where a lower number or a narrower selection means a weaker gate.
+const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|coverage)[^/]*$|(?:^|\/)(?:\.coveragerc|pyproject\.toml|setup\.cfg|tox\.ini|\.?pytest\.ini|\.nycrc[^/]*|package\.json)$/i;
 const THRESHOLD = /\b((?:[\w-]*(?:threshold|fail[_-]under)[\w-]*)|branches|functions|lines|statements)["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i;
 
 const C_ESCAPES = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
@@ -98,7 +110,13 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {
     if (header || skip) continue;
     if (raw.startsWith('+')) {
       const text = raw.slice(1);
-      for (const rule of ADDED) if (rule.re.test(text)) findings.push({ file, line, severity: rule.severity, reason: rule.reason });
+      const rules = !stats.configFile ? ADDED : [...ADDED, ...CONFIG_ADDED, ...(/(?:^|\/)package\.json$/i.test(file) ? [] : [IGNORE_KEY])];
+      // One finding per reason and line: a general rule and a configuration rule may see the same option.
+      const reasonsHere = new Set(rules.filter((rule) => rule.re.test(text)).map((rule) => `${rule.severity}\0${rule.reason}`));
+      for (const key of reasonsHere) {
+        const [severity, reason] = key.split('\0');
+        findings.push({ file, line, severity, reason });
+      }
       if (ASSERTION.test(text)) stats.addedAsserts += 1;
       const t = stats.configFile && text.match(THRESHOLD);
       if (t && stats.thresholds.has(t[1].toLowerCase()) && Number(t[2]) < stats.thresholds.get(t[1].toLowerCase())) {

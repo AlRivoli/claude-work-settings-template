@@ -32,6 +32,21 @@ const ADDED = [
   ['.github/workflows/ci.yml', `      - run: python -m pytest -${'k'} smoke`],
   ['tests/conftest.py', `${'collect_ignore'} = ["test_slow.py"]`],
   ['tests/conftest.py', `        item.add_marker(pytest.mark.${'skip'}(reason="later"))`],
+  ['src/a.test.ts', `${'it'}.fails('x', () => {})`],
+  ['src/a.test.ts', `${'it'}.concurrent.${'skip'}('x', () => {})`],
+  ['src/a.test.ts', `${'describe'}.sequential.${'only'}('x', () => {})`],
+  ['pyproject.toml', `addopts = "--${'ignore'}=tests/slow"`],
+  ['pyproject.toml', `addopts = "--${'ignore'}-glob=*slow*"`],
+  ['pytest.ini', `addopts = -${'m'} 'not slow'`],
+  ['pytest.ini', `addopts = -${'k'}not_bad`],
+  ['pytest.ini', `    -${'k'} "not slow"`],
+  ['setup.cfg', `    --${'ignore'}=tests/e2e`],
+  ['pyproject.toml', `${'testpaths'} = ["tests/unit"]`],
+  ['pyproject.toml', `extend-${'ignore'} = ["E501"]`],
+  ['setup.cfg', `${'ignore'}_errors = true`],
+  ['tox.ini', `${'norecursedirs'} = tests/slow`],
+  ['package.json', `    "${'testPathIgnorePatterns'}": ["/slow/"],`],
+  ['package.json', `"test": "pytest -${'m'} 'not slow'"`],
 ];
 for (const [file, line] of ADDED) {
   test(`weakening: an added "${line.trim().slice(0, 40)}" is found`, () => {
@@ -53,6 +68,16 @@ test('weakening: a lowered coverage threshold is found, a raised one is not', ()
   assert.deepEqual(reasons(diff('pyproject.toml', ['-fail_under = 85', '+fail_under = 60'])), ['pyproject.toml:1 alta soglia "fail_under" abbassata']);
   assert.deepEqual(reasons(diff('vitest.config.ts', ['-        lines: 70,', '+        lines: 90,'])), []);
   assert.deepEqual(reasons(diff('src/layout.ts', ['-  lines: 90,', '+  lines: 70,'])), [], 'not a coverage configuration');
+});
+
+test('weakening: ordinary dependency and command lines in package.json, pyproject.toml, tox.ini and setup.cfg are not findings', () => {
+  const lines = {
+    'package.json': ['+    "ignore": "^5.3.0",', '+    "eslint-plugin-ignore-x": "1.0.0",', '+    "test": "vitest run",', '+    "serve": "python -m http.server"'],
+    'pyproject.toml': ['+dependencies = ["requests>=2.31", "pathspec"]', '+    "ignore-me==1.0",', '+    "gitignore-parser~=0.1",', '+[tool.pytest.ini_options]'],
+    'tox.ini': ['+commands = python -m pytest', '+deps = -rrequirements.txt', '+    python3 -m pytest {posargs}'],
+    'setup.cfg': ['+install_requires = requests', '+    pathspec'],
+  };
+  for (const [file, added] of Object.entries(lines)) assert.deepEqual(reasons(diff(file, added)), [], file);
 });
 
 test('weakening: ordinary code, harness files and a removed SQL comment are not findings', () => {
