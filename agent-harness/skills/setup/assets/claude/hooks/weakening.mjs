@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ROOT, canonical, globMatch, runProgram, sanitize } from './lib.mjs';
+import { DIFF_FLAGS, ROOT, canonical, globMatch, runProgram, sanitize } from './lib.mjs';
 
 // Harness files name the very markers they look for, and prose (an audit report, the harness log) may quote them:
 // neither is scanned.
@@ -98,7 +98,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {
 const MAX_UNTRACKED_BYTES = 1024 * 1024;
 const git = (root, args) => runProgram(['git', '-c', 'core.quotepath=off', ...args], { root, allowed: new Set(['git']), timeoutMs: 60_000 });
 
-/** A diff that adds every line of the untracked files (text only, up to 1 MiB each). */
+/** A diff that adds every line of the untracked files (up to 1 MiB each). A NUL byte does not exempt a file. */
 function untrackedAsDiff(root) {
   const r = git(root, ['ls-files', '--others', '--exclude-standard', '-z']);
   if (r.status !== 0) throw new Error('git ls-files failed');
@@ -108,7 +108,6 @@ function untrackedAsDiff(root) {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!stat?.isFile() || stat.size > MAX_UNTRACKED_BYTES) continue;
     const text = fs.readFileSync(file, 'utf8');
-    if (text.includes('\0')) continue;
     diff += `diff --git a/${rel} b/${rel}\n+++ b/${rel}\n@@ -0,0 +1 @@\n${text.split(/\r?\n/).map((l) => `+${l}`).join('\n')}\n`;
   }
   return diff;
@@ -116,7 +115,7 @@ function untrackedAsDiff(root) {
 
 /** Findings in the working tree and the untracked files against HEAD. Throws when git cannot answer. */
 export function workingTreeFindings(root = ROOT) {
-  const r = git(root, ['diff', 'HEAD', '-U0', '--no-color', '--no-ext-diff']);
+  const r = git(root, ['diff', 'HEAD', ...DIFF_FLAGS]);
   if (r.status !== 0) throw new Error('git diff failed');
   return scanDiff(r.output + untrackedAsDiff(root));
 }
@@ -127,7 +126,7 @@ export function baseFindings(base, root = ROOT) {
   const mb = git(root, ['merge-base', base, 'HEAD']);
   const sha = mb.output.trim();
   if (mb.status !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) throw new Error('no merge-base');
-  const r = git(root, ['diff', sha, 'HEAD', '-U0', '--no-color', '--no-ext-diff']);
+  const r = git(root, ['diff', sha, 'HEAD', ...DIFF_FLAGS]);
   if (r.status !== 0) throw new Error('git diff failed');
   return scanDiff(r.output);
 }

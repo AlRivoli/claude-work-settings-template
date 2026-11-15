@@ -297,3 +297,29 @@ test('stop: a check that does not start, a broken config or broken input is red'
   assert.equal(stop(broken).status, 2);
   assert.equal(runHook(makeRepo(t), 'stop-check.mjs', 'not json').status, 2);
 });
+
+// ----------------------------------------------------------------------------------------------------- S8 pre-commit
+
+test('pre-commit: a "-diff" attribute does not hide a staged secret', (t) => {
+  const repo = makeRepo(t, { files: { '.gitattributes': '* -diff\n' } });
+  const value = ['abcdefgh', 'ijklmnop'].join('');
+  write(repo, 'src/config.ts', `const api_key = "${value}";\n`);
+  git(repo, 'add', 'src/config.ts');
+  const r = runHook(repo, 'pre-commit.mjs', '');
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /src\/config\.ts:1: segreto scritto nel codice/);
+  assert.ok(!r.stderr.includes(value), 'the secret value was printed');
+});
+
+test('stop: a "-diff" attribute does not hide an added skip marker', (t) => {
+  const repo = makeRepo(t, { files: { '.gitattributes': '* -diff\n', 'src/a.test.ts': "test('x', () => {});\n" } });
+  write(repo, 'src/a.test.ts', `test('x', () => {});\n${'it'}.only('y', () => {});\n`);
+  const r = stop(repo);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /indebolisce[\s\S]*src\/a\.test\.ts:2/);
+});
+
+test('guard: .gitattributes, in any folder, is protected', (t) => {
+  const repo = makeRepo(t);
+  for (const file of ['.gitattributes', 'packages/a/.gitattributes']) assert.ok(denied(runHook(repo, 'guard.mjs', write$('Write', file))), file);
+});

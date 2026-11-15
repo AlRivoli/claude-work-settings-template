@@ -315,6 +315,7 @@ const BUILTIN = [
   { glob: '.github/dependabot.yml', reason: 'TODO-REASON-BUILTIN-8' },
   { glob: '.gitlab-ci.yml', reason: 'TODO-REASON-BUILTIN-9' },
   { glob: '.githooks/**', reason: 'TODO-REASON-BUILTIN-10' },
+  { glob: '**/.gitattributes', reason: 'Decide come git mostra le modifiche ai file: una riga qui può nasconderle agli scanner dell\'harness. Se serve un attributo nuovo, chiedilo all\'umano.' },
 ];
 
 /** Every protection in force: built in, the check file, then harness.json. */
@@ -432,6 +433,12 @@ export function runProgram(argv, { root = ROOT, allowed, timeoutMs = 120_000 } =
   }
   return { status: r.status ?? 1, output: `${r.stdout ?? ''}${r.stderr ?? ''}`, missing: false, timedOut: false };
 }
+
+/**
+ * Flags for every diff a scanner reads. --text: a "-diff" line in .gitattributes, or one NUL byte, would otherwise
+ * reduce a change to "Binary files differ" and hide it. --no-textconv: a textconv driver could rewrite what is seen.
+ */
+export const DIFF_FLAGS = ['-U0', '--no-color', '--no-ext-diff', '--text', '--no-textconv'];
 
 /** A file argument never reads as an option. */
 export const fileArg = (rel) => (rel.startsWith('-') ? `./${rel}` : rel);

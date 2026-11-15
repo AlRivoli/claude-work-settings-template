@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { test } from 'node:test';
-import { baseFindings, scanDiff } from '../skills/setup/assets/claude/hooks/weakening.mjs';
+import { baseFindings, scanDiff, workingTreeFindings } from '../skills/setup/assets/claude/hooks/weakening.mjs';
 import { git, makeRepo, write } from './helpers.mjs';
 
 const diff = (file, lines, start = 1) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -${start},0 +${start},${lines.length} @@\n${lines.join('\n')}\n`;
@@ -78,4 +78,30 @@ test('weakening: a base that looks like an option is refused', (t) => {
   assert.throws(() => baseFindings('--output=x', repo));
   const cli = spawnSync(process.execPath, [path.join(repo, '.claude', 'hooks', 'weakening.mjs'), '--base', '--output=x'], { cwd: repo, encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(cli.status, 2);
+});
+
+// A text file git is told to treat as binary, or a file with one NUL byte, must not hide a marker from the scan.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+
+test('weakening: a "-diff" attribute does not hide a marker, in the working tree or against a base', (t) => {
+  const repo = makeRepo(t, { files: { '.gitattributes': '* -diff\n', 'src/a.test.ts': "test('x', () => {});\n" } });
+  git(repo, 'branch', '-f', 'base-branch');
+  write(repo, 'src/a.test.ts', `test('x', () => {});\n${'it'}.only('y', () => {});\n`);
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line}`), ['src/a.test.ts:2']);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'weaken');
+  assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file}:${f.line}`), ['src/a.test.ts:2']);
+});
+
+test('weakening: an untracked file with a NUL byte is still scanned', (t) => {
+  const repo = makeRepo(t);
+  write(repo, 'src/b.test.ts', `\0\n${'it'}.only('y', () => {});\n`);
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line}`), ['src/b.test.ts:2']);
+});
+
+test('weakening: a real binary asset, tracked or not, neither crashes the scan nor produces findings', (t) => {
+  const repo = makeRepo(t, { files: { 'assets/logo.png': PNG } });
+  write(repo, 'assets/logo.png', Buffer.concat([PNG, PNG]));
+  write(repo, 'assets/new.png', PNG);
+  assert.deepEqual(workingTreeFindings(repo), []);
 });

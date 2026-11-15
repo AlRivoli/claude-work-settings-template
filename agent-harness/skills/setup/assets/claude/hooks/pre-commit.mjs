@@ -4,7 +4,7 @@
 // Time O(staged lines + per-file checks); the checks run without fix, so the staged content is not changed.
 import fs from 'node:fs';
 import path from 'node:path';
-import { ConfigError, ROOT, allowedPrograms, canonical, fence, isEnvSecret, loadConfig, runProgram, sanitize, withFile } from './lib.mjs';
+import { ConfigError, DIFF_FLAGS, ROOT, allowedPrograms, canonical, fence, isEnvSecret, loadConfig, runProgram, sanitize, withFile } from './lib.mjs';
 
 // Shapes of real credentials. Built to be specific: a false positive here teaches people to use --no-verify.
 export const SECRET_PATTERNS = [
@@ -53,7 +53,7 @@ function main() {
     if (isEnvSecret(canonical(path.basename(rel)))) problems.push(`${rel}: file .env con segreti in stage. Toglilo (git restore --staged) e mettilo in .gitignore; documenta le variabili in .env.example.`);
     else if (KEY_FILE.test(canonical(rel))) problems.push(`${rel}: sembra una chiave privata. Toglila dallo stage e tienila fuori dal repo.`);
   }
-  const diff = git(['diff', '--cached', '-U0', '--no-color', '--no-ext-diff', '--diff-filter=ACMR']);
+  const diff = git(['diff', '--cached', ...DIFF_FLAGS, '--diff-filter=ACMR']);
   if (diff.status !== 0) return ['git diff non risponde: commit rifiutato per prudenza.'];
   for (const hit of secretsInDiff(diff.output)) problems.push(`${hit}. Toglilo dal codice, leggilo da una variabile d'ambiente e, se era vero, ruotalo.`);
 
