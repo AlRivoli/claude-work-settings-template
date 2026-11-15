@@ -492,8 +492,13 @@ export function runProgram(argv, { root = ROOT, allowed, timeoutMs = 120_000 } =
 /**
  * Flags for every diff a scanner reads. --text: a "-diff" line in .gitattributes, or one NUL byte, would otherwise
  * reduce a change to "Binary files differ" and hide it. --no-textconv: a textconv driver could rewrite what is seen.
+ * --src-prefix/--dst-prefix: the repo config (diff.dstPrefix, diff.noprefix, diff.mnemonicPrefix) must not decide
+ * the names the scanners read, or ".claude/hooks/" as a prefix would make every file look harness-owned.
  */
-export const DIFF_FLAGS = ['-U0', '--no-color', '--no-ext-diff', '--text', '--no-textconv'];
+export const DIFF_FLAGS = ['-U0', '--no-color', '--no-ext-diff', '--text', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/'];
+
+/** git options, before the subcommand, for the scanners' calls: plain paths, and no prefix games from the config. */
+export const GIT_SCAN_CONFIG = ['-c', 'core.quotepath=off', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false'];
 
 /** A file argument never reads as an option. */
 export const fileArg = (rel) => (rel.startsWith('-') ? `./${rel}` : rel);

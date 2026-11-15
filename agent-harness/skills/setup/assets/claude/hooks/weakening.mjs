@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DIFF_FLAGS, ROOT, STATUS_FILE, canonical, globMatch, loadConfig, protectionRules, runProgram, sanitize, timeLeft } from './lib.mjs';
+import { DIFF_FLAGS, GIT_SCAN_CONFIG, ROOT, STATUS_FILE, canonical, globMatch, loadConfig, protectionRules, runProgram, sanitize, timeLeft } from './lib.mjs';
 
 // Harness files name the very markers they look for, and prose (an audit report, the harness log) may quote them:
 // neither is scanned.
@@ -45,7 +45,23 @@ const ASSERTION = /\bassert\w*\s*[.(]|\bassert\s|\bexpect\s*\(|\.should\b|\bpyte
 const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|coverage)[^/]*$|(?:^|\/)(?:\.coveragerc|pyproject\.toml|setup\.cfg|tox\.ini|\.?pytest\.ini|\.nycrc[^/]*)$/i;
 const THRESHOLD = /\b((?:[\w-]*(?:threshold|fail[_-]under)[\w-]*)|branches|functions|lines|statements)["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i;
 
-/** Findings in a unified diff (`git diff -U0`). Each is { file, line, severity, reason }. */
+const C_ESCAPES = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
+
+/**
+ * The file of a "+++" header: null for /dev/null, the name after "b/", unquoted when git quoted it. Any other form
+ * means the prefixes are not the ones DIFF_FLAGS asks for, and a wrong name could match HARNESS_OWNED: throws.
+ */
+function newSideName(text) {
+  if (text === '/dev/null') return null;
+  if (text.startsWith('b/')) return text.slice(2);
+  if (text.startsWith('"b/') && text.endsWith('"')) {
+    // core.quotepath=off: only control characters, quotes and backslashes come escaped, never multi-byte text.
+    return text.slice(3, -1).replace(/\\([0-7]{3}|.)/g, (_, e) => (e.length === 3 ? String.fromCharCode(parseInt(e, 8)) : C_ESCAPES[e] ?? e));
+  }
+  throw new Error('unexpected diff header');
+}
+
+/** Findings in a unified diff (`git diff -U0`). Each is { file, line, severity, reason }. Throws on a header it cannot read. */
 export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {
   const findings = [];
   let file = null;
@@ -68,8 +84,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {
       continue;
     }
     if (header && raw.startsWith('+++ ')) {
-      const name = raw.slice(4).replace(/^b\//, '').replace(/\t$/, '');
-      file = name === '/dev/null' ? null : name;
+      file = newSideName(raw.slice(4).replace(/\t$/, ''));
       skip = !file || exclude.some((g) => globMatch(g, canonical(file)));
       stats = skip ? null : { file, removedAsserts: 0, addedAsserts: 0, firstRemoved: 0, thresholds: new Map(), configFile: THRESHOLD_FILE.test(file) };
       continue;
@@ -105,7 +120,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {
 }
 
 const MAX_UNTRACKED_BYTES = 1024 * 1024;
-const git = (root, args, deadline = Infinity) => runProgram(['git', '-c', 'core.quotepath=off', ...args], { root, allowed: new Set(['git']), timeoutMs: timeLeft(deadline, 60_000) });
+const git = (root, args, deadline = Infinity) => runProgram(['git', ...GIT_SCAN_CONFIG, ...args], { root, allowed: new Set(['git']), timeoutMs: timeLeft(deadline, 60_000) });
 
 /** A diff that adds every line of the untracked files (up to 1 MiB each). A NUL byte does not exempt a file. */
 function untrackedAsDiff(root, deadline) {

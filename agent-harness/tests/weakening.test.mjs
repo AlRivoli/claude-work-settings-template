@@ -114,6 +114,27 @@ test('weakening: a real binary asset, tracked or not, neither crashes the scan n
   assert.deepEqual(workingTreeFindings(repo), []);
 });
 
+// The repo's git config decides the a/ b/ prefixes: a prefix that looks like a harness folder would hide every file.
+for (const config of [['diff.dstPrefix', '.claude/hooks/'], ['diff.srcPrefix', '.claude/hooks/'], ['diff.mnemonicPrefix', 'true'], ['diff.noprefix', 'true']]) {
+  test(`weakening: "${config.join('=')}" in the repo config neither hides nor renames a finding`, (t) => {
+    const repo = makeRepo(t, { files: { 'src/a.test.ts': "test('x', () => {});\n" } });
+    git(repo, 'config', ...config);
+    git(repo, 'branch', '-f', 'base-branch');
+    write(repo, 'src/a.test.ts', `test('x', () => {});\n${'it'}.only('y', () => {});\n`);
+    assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line}`), ['src/a.test.ts:2']);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'weaken');
+    assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file}:${f.line}`), ['src/a.test.ts:2']);
+  });
+}
+
+test('weakening: a diff header without the b/ prefix cannot be judged and throws; a quoted name is read', () => {
+  assert.throws(() => scanDiff(`diff --git x/a.ts y/a.ts\n+++ y/a.ts\n@@ -1,0 +1,1 @@\n+${'it'}.only('x')\n`), /diff/);
+  const quoted = scanDiff(`diff --git "a/sp\\"x.test.ts" "b/sp\\"x.test.ts"\n+++ "b/sp\\"x.test.ts"\n@@ -1,0 +1,1 @@\n+${'it'}.only('x')\n`);
+  assert.deepEqual(quoted.map((f) => f.file), ['sp"x.test.ts']);
+  assert.deepEqual(scanDiff('diff --git a/x.ts b/x.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-old\n'), []);
+});
+
 // ------------------------------------------------------------------------------- committed protected files (CI)
 
 const commitAll = (repo, message) => {
