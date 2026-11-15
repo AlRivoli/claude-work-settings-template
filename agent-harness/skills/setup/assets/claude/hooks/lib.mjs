@@ -339,16 +339,16 @@ export const ENV_PROBES = ['.env', '.env.bak', '.env.x', '.env.local', '.env.x.l
 
 // Protections no configuration can remove.
 const BUILTIN = [
-  { glob: '.claude/harness.json', reason: 'TODO-REASON-BUILTIN-1' },
-  { glob: '.claude/settings{,.local}.json', reason: 'TODO-REASON-BUILTIN-2' },
-  { glob: '.claude/hooks/**', reason: 'TODO-REASON-BUILTIN-3' },
-  { glob: '.claude/harness-status.json', reason: 'TODO-REASON-BUILTIN-4' },
-  { glob: '.claude/agents/adversarial-reviewer.md', reason: 'TODO-REASON-BUILTIN-5' },
-  { glob: '.claude/commands/adversarial-review.md', reason: 'TODO-REASON-BUILTIN-6' },
-  { glob: '.github/workflows/**', reason: 'TODO-REASON-BUILTIN-7' },
-  { glob: '.github/dependabot.yml', reason: 'TODO-REASON-BUILTIN-8' },
-  { glob: '.gitlab-ci.yml', reason: 'TODO-REASON-BUILTIN-9' },
-  { glob: '.githooks/**', reason: 'TODO-REASON-BUILTIN-10' },
+  { glob: '.claude/harness.json', reason: 'È la configurazione dell\'harness e la gestisce l\'umano. Se vuoi un cambio, descrivilo nella risposta finale.' },
+  { glob: '.claude/settings{,.local}.json', reason: 'Qui stanno i permessi di Claude Code e la registrazione degli hook: li decide l\'umano.' },
+  { glob: '.claude/hooks/**', reason: 'È il codice degli hook dell\'harness e lo cambia solo l\'umano.' },
+  { glob: '.claude/harness-status.json', reason: 'Lo scrive solo lo script dell\'audit. Se lo stato non è aggiornato, chiedi all\'umano di rilanciare /agent-harness:audit.' },
+  { glob: '.claude/agents/adversarial-reviewer.md', reason: 'È la definizione del revisore avversariale e la gestisce l\'umano.' },
+  { glob: '.claude/commands/adversarial-review.md', reason: 'È il comando che avvia il revisore avversariale e lo gestisce l\'umano.' },
+  { glob: '.github/workflows/**', reason: 'Sono le pipeline che devono passare prima del merge: cambiarle spetta all\'umano.' },
+  { glob: '.github/dependabot.yml', reason: 'Tiene aggiornati i pin delle action della CI e lo gestisce l\'umano.' },
+  { glob: '.gitlab-ci.yml', reason: 'È la pipeline che deve passare prima del merge: cambiarla spetta all\'umano.' },
+  { glob: '.githooks/**', reason: 'Contiene il pre-commit dell\'harness e lo gestisce l\'umano.' },
   { glob: '**/.gitattributes', reason: 'Decide come git mostra le modifiche ai file: una riga qui può nasconderle agli scanner dell\'harness. Se serve un attributo nuovo, chiedilo all\'umano.' },
   // The hooks resolve tools from here (jsBin, .venv): an edited bin file would turn every check green.
   { glob: '{node_modules,.venv}/**', reason: 'Sono dipendenze installate: non si modificano a mano. Per cambiarle reinstalla con il gestore di pacchetti.' },
@@ -358,7 +358,7 @@ const BUILTIN = [
 /** Every protection in force: built in, the check file, then harness.json. */
 export const protectionRules = (config) => [
   ...BUILTIN,
-  { glob: config.check.file, reason: 'TODO-REASON-BUILTIN-11' },
+  { glob: config.check.file, reason: 'È il check unico che lanciano lo Stop e la CI. Se un passo ti sembra sbagliato, segnalalo nella risposta finale invece di modificarlo.' },
   ...config.protected,
 ];
 

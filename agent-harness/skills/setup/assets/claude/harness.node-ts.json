@@ -10,11 +10,11 @@
     { "name": "biome", "extensions": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json", ".css"], "fix": ["biome", "check", "--write", "{file}"], "check": ["biome", "check", "{file}"] }
   ],
   "protected": [
-    { "glob": "**/{package-lock.json,npm-shrinkwrap.json,pnpm-lock.yaml,yarn.lock,bun.lock,bun.lockb}", "reason": "TODO-REASON-NODE-1" },
-    { "glob": "**/{eslint.config.*,.eslintrc,.eslintrc.*,biome.json,biome.jsonc,.prettierrc,.prettierrc.*,prettier.config.*,.prettierignore,.eslintignore}", "reason": "TODO-REASON-NODE-2" },
-    { "glob": "**/{tsconfig.json,tsconfig.*.json,jsconfig.json}", "reason": "TODO-REASON-NODE-3" },
-    { "glob": "**/{vitest.config.*,vitest.workspace.*,jest.config.*,playwright.config.*,knip.json,knip.jsonc,knip.config.*,.dependency-cruiser.*,.mocharc*}", "reason": "TODO-REASON-NODE-4" },
-    { "glob": "**/{migrations,drizzle,prisma/migrations}/**", "onlyIfCommitted": true, "reason": "TODO-REASON-NODE-5" },
+    { "glob": "**/{package-lock.json,npm-shrinkwrap.json,pnpm-lock.yaml,yarn.lock,bun.lock,bun.lockb}", "reason": "Il lockfile lo genera il gestore di pacchetti dal manifest. Per cambiare una dipendenza usa il suo comando (npm install, uninstall o update, o l'equivalente di pnpm, yarn o bun) e lascia che riscriva lui questo file." },
+    { "glob": "**/{eslint.config.*,.eslintrc,.eslintrc.*,biome.json,biome.jsonc,.prettierrc,.prettierrc.*,prettier.config.*,.prettierignore,.eslintignore}", "reason": "Questa configurazione stabilisce cosa il check pretende dal codice. Cambia il codice finché la rispetta. Se pensi che una regola sia sbagliata, dillo nella risposta finale e lascia decidere l'umano." },
+    { "glob": "**/{tsconfig.json,tsconfig.*.json,jsconfig.json}", "reason": "Qui si decide quanto è severo il controllo dei tipi. Correggi i tipi nel codice; se la severità ti sembra da cambiare, proponilo all'umano invece di toccarla." },
+    { "glob": "**/{vitest.config.*,vitest.workspace.*,jest.config.*,playwright.config.*,knip.json,knip.jsonc,knip.config.*,.dependency-cruiser.*,.mocharc*}", "reason": "Questi file scelgono quali test girano e quali soglie valgono (copertura, codice morto, regole sulle dipendenze). Aggiungi o correggi i test invece di cambiarli." },
+    { "glob": "**/{migrations,drizzle,prisma/migrations}/**", "onlyIfCommitted": true, "reason": "Una migration già in git può essere stata applicata a qualche database. Per cambiare lo schema scrivi una migration nuova." },
     { "glob": "**/vite.config.*", "reason": "Oltre alla build contiene il blocco test di Vitest, cioè quali test girano e con quali soglie. Correggi il codice o i test. Se il compito richiede un cambio di build, scrivi nella risposta finale la modifica esatta e lascia decidere all'umano." }
   ],
   "stop": { "maxAttempts": 3, "allowUnattendedSkip": false },

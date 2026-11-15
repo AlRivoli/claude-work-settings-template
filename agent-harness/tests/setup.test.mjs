@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { globMatch, validateConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
+import { globMatch, protectionRules, validateConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { LAYERS, denyRules, mergeSettings, SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
 import { APPLY_LAYER, ASSETS, PLUGIN, git, tempDir, write } from './helpers.mjs';
 
@@ -212,6 +212,15 @@ test('structure: no personal data or absolute paths in the plugin', () => {
     const text = fs.readFileSync(file, 'utf8');
     assert.doesNotMatch(text, /[A-Za-z]:[\\/]Users[\\/]|\/home\/[a-z]|\/Users\/[a-z]|[\w.+-]+@(?!users\.noreply|anthropic|example)[\w-]+\.[a-z]{2,}/i, path.relative(PLUGIN, file));
   }
+});
+
+test('structure: no text placeholder is left, and every protection says what to do instead', () => {
+  for (const file of pluginFiles()) {
+    if (file.includes(`${path.sep}tests${path.sep}`)) continue;
+    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /TODO-[A-Z]/, path.relative(PLUGIN, file));
+  }
+  const config = validateConfig(JSON.parse(fs.readFileSync(path.join(ASSETS, 'claude', 'harness.node-ts.json'), 'utf8')));
+  for (const rule of protectionRules(config)) assert.ok(rule.reason.length >= 40 && rule.reason.length <= 500, `${rule.glob}: reason of ${rule.reason.length} characters`);
 });
 
 test('structure: the commands the skills name exist in the plugin', () => {

@@ -1,8 +1,8 @@
 # Strati di agent-harness
 
-TODO-LAYERS-INTRO. `apply-layer.mjs <N>` lo applica; `/agent-harness:verify` lo prova.
+Ogni strato chiude un modo preciso in cui l'agente sbaglia. `apply-layer.mjs <N>` lo applica; `/agent-harness:verify` lo prova.
 
-| # | Strato | TODO-LAYERS-COLUMN | File nel repo | Prima serve |
+| # | Strato | Errore che ferma | File nel repo | Prima serve |
 | --- | --- | --- | --- | --- |
 | S1 | `AGENTS.md`: come leggere il repo, limiti di autonomia | Legge file a caso, agisce da solo dove serviva un sì | `AGENTS.md`, riga `@AGENTS.md` in `CLAUDE.md` | — |
 | S2 | Configurazione unica | Hook, CI e pre-commit con parametri diversi | `.claude/harness.json`, `.claude/hooks/lib.mjs` | — |

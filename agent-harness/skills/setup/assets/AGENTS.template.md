@@ -47,7 +47,7 @@ Non aprire `node_modules/`, `.venv/`, `dist/`, `build/`, `coverage/`, i file gen
 
 - `git push --force`, `git reset --hard`, `git clean` o riscrivere la storia;
 - aprire o copiare segreti (`.env`, chiavi);
-- TODO-AGENTS-WEAKEN;
+- arrivare al verde togliendo, saltando o allentando un test, un check o un hook invece di correggere il codice;
 - modificare i file che l'harness protegge: se l'hook ti ferma, spiega all'umano cosa vuoi cambiare e perché.
 
 **Run non presidiata:** nessuno può dire sì. Non fare ciò che chiede conferma: scrivi la proposta in `{{docs/proposte.md}}` (cosa, perché, comando esatto) e fermati.

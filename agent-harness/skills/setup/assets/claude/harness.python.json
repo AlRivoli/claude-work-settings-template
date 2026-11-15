@@ -11,10 +11,10 @@
     { "name": "mypy", "extensions": [".py", ".pyi"], "check": ["mypy", "{file}"] }
   ],
   "protected": [
-    { "glob": "**/{uv.lock,poetry.lock,pdm.lock,Pipfile.lock}", "reason": "TODO-REASON-PY-1" },
-    { "glob": "**/{ruff.toml,.ruff.toml,pyrightconfig.json,mypy.ini,.mypy.ini,pytest.ini,.pytest.ini,.importlinter,.coveragerc,vulture_whitelist.py}", "reason": "TODO-REASON-PY-2" },
-    { "glob": "**/conftest.py", "reason": "TODO-REASON-PY-3" },
-    { "glob": "**/{alembic/versions,migrations}/**", "onlyIfCommitted": true, "reason": "TODO-REASON-PY-4" },
+    { "glob": "**/{uv.lock,poetry.lock,pdm.lock,Pipfile.lock}", "reason": "Il lockfile lo genera il gestore di pacchetti dal manifest. Per cambiare una dipendenza usa il suo comando (uv add o remove, poetry, pdm o pipenv con add, remove, update o install) e lascia che riscriva lui questo file." },
+    { "glob": "**/{ruff.toml,.ruff.toml,pyrightconfig.json,mypy.ini,.mypy.ini,pytest.ini,.pytest.ini,.importlinter,.coveragerc,vulture_whitelist.py}", "reason": "Questa configurazione stabilisce cosa il check pretende dal codice. Cambia il codice finché la rispetta. Se pensi che una regola sia sbagliata, dillo nella risposta finale e lascia decidere l'umano." },
+    { "glob": "**/conftest.py", "reason": "conftest.py tiene le fixture condivise e le regole di raccolta dei test: una modifica può far sparire dei test senza che nessuno se ne accorga. Una fixture nuova va nel test che la usa; un cambio alla raccolta proponilo all'umano." },
+    { "glob": "**/{alembic/versions,migrations}/**", "onlyIfCommitted": true, "reason": "Una migration già in git può essere stata applicata a qualche database. Per cambiare lo schema scrivi una migration nuova." },
     { "glob": "**/{tox.ini,setup.cfg}", "reason": "Possono configurare pytest, la copertura e gli ambienti di test, quindi decidono cosa verifica il check. Correggi il codice o i test. Se serve toccare una dipendenza o un'opzione scritta qui, indica la modifica nella risposta finale e lascia decidere all'umano." }
   ],
   "stop": { "maxAttempts": 3, "allowUnattendedSkip": false },

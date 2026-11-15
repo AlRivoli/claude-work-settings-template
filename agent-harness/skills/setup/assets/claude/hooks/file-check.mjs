@@ -45,7 +45,7 @@ try {
   }
   if (failures.length > 0) {
     const names = failures.map((f) => f.slice(1, f.indexOf(']'))).join(', ');
-    process.stderr.write(`agent-harness: check sul file ${sanitize(target.realRel)} ROSSO (${names}). TODO-MSG-FILECHECK.\n${fence(failures.join('\n'), config.output)}\n`);
+    process.stderr.write(`agent-harness: check sul file ${sanitize(target.realRel)} ROSSO (${names}). Sistema in questo file gli errori qui sotto prima di toccare altro.\n${fence(failures.join('\n'), config.output)}\n`);
     process.exit(2);
   }
 } catch (error) {
