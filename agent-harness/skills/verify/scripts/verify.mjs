@@ -73,12 +73,17 @@ function readJsonFile(file) {
   }
 }
 
+// Hooks started by the probes and still running: an interrupt stops them before removing the folder they run in.
+const running = new Set();
+
 /** Runs a Node script with JSON on stdin; never throws. */
 function runNode(file, args, { cwd, input = '', env, timeoutMs = 60_000 }) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
     const child = spawn(process.execPath, [file, ...args], { cwd, env, shell: false, windowsHide: true, timeout: timeoutMs });
+    running.add(child);
+    child.on('exit', () => running.delete(child));
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stderr += d; });
     child.on('error', () => resolve({ status: null, stdout, stderr }));
@@ -376,17 +381,41 @@ function checkReviewerStatic(root) {
 const SANDBOX_GIT = (noHooks) => [`core.hooksPath=${noHooks}`, 'commit.gpgsign=false', 'user.name=agent-harness verify',
   'user.email=verify@example.invalid', 'core.autocrlf=false', 'core.quotepath=off'];
 
+// Credential files that are not .env or key files: they stay out of the temporary copy too.
+const CREDENTIAL_NAMES = ['.npmrc', '.pypirc', '.netrc', '_netrc', '.git-credentials', '.pgpass', 'credentials.json', '*.tfvars', '*.tfvars.json'];
+
 /** A temporary copy of the repo's files (no secrets), committed, with node_modules and .venv linked. */
-function makeSandbox(root) {
+export function makeSandbox(root) {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-harness-verify-')));
   const box = { base, dir: path.join(base, 'repo'), noHooks: path.join(base, 'no-hooks'), links: [] };
+  // Ctrl+C or a kill during the probes: remove the copy and unlink node_modules/.venv before leaving.
+  box.onSignal = (signal) => {
+    for (const child of running) child.kill();
+    try {
+      removeSandbox(box);
+    } catch (error) {
+      console.error(`agent-harness verify: interrotto, ma la copia temporanea non si cancella (${error.code}): cerca agent-harness-verify-* nella cartella temporanea.`);
+    }
+    process.exit(signal === 'SIGTERM' ? 143 : 130);
+  };
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, box.onSignal);
+  try {
+    fillSandbox(root, box);
+  } catch (error) {
+    removeSandbox(box);
+    throw error;
+  }
+  return box;
+}
+
+function fillSandbox(root, box) {
   fs.mkdirSync(box.dir);
   fs.mkdirSync(box.noHooks);
   const files = git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], ['core.quotepath=off']);
   if (files.status !== 0) throw new Fatal('git ls-files non risponde.');
   for (const rel of new Set(files.stdout.split('\0').filter(Boolean))) {
     const name = canonical(path.posix.basename(rel));
-    if (isEnvSecret(name) || KEY_NAMES.some((g) => globMatch(g, name))) continue; // never copy a secret to temp
+    if (isEnvSecret(name) || [...KEY_NAMES, ...CREDENTIAL_NAMES].some((g) => globMatch(g, name))) continue; // never copy a secret to temp
     const from = path.join(root, ...rel.split('/'));
     if (!fs.lstatSync(from, { throwIfNoEntry: false })?.isFile()) continue;
     const to = path.join(box.dir, ...rel.split('/'));
@@ -412,7 +441,6 @@ function makeSandbox(root) {
     return box.git(['commit', '-q', '--no-verify', '--allow-empty', '-m', message]);
   };
   if (box.commit('verify baseline').status !== 0) throw new Fatal('il commit di prova non riesce nella cartella temporanea.');
-  return box;
 }
 
 /** Removes a link or junction itself, never what it points to. */
@@ -424,9 +452,11 @@ function removeLink(file) {
   }
 }
 
-function removeSandbox(box) {
+/** Links first, so the recursive removal can never walk into the real node_modules or .venv. */
+export function removeSandbox(box) {
+  for (const signal of ['SIGINT', 'SIGTERM']) process.off(signal, box.onSignal);
   for (const link of box.links) removeLink(link);
-  fs.rmSync(box.base, { recursive: true, force: true });
+  fs.rmSync(box.base, { recursive: true, force: true, maxRetries: 5 });
 }
 
 /** S3: the repo's real check, once, in the copy. */
