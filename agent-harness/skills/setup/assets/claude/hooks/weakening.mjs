@@ -4,7 +4,8 @@
 // lowered, lint or type suppressions, CI gates made non-blocking. Deterministic: no model, no network.
 //
 //   node .claude/hooks/weakening.mjs                 working tree and untracked files against HEAD
-//   node .claude/hooks/weakening.mjs --base <ref>    from the merge-base with <ref> to HEAD (CI gate, review)
+//   node .claude/hooks/weakening.mjs --base <ref>    from the merge-base with <ref> to HEAD (CI gate, review); exit 2
+//                                                    when a path is a case variant of a protected file
 //   node .claude/hooks/weakening.mjs --protected <base> <head>
 //                                                    protected files changed from the merge-base to <head>, judged
 //                                                    by the rules of this copy: CI runs it from a checkout of the base
@@ -198,6 +199,29 @@ export function protectedChanges(base, head, root = ROOT) {
   });
 }
 
+/**
+ * Paths changed from the merge-base of `base` to HEAD that a case-insensitive checkout (Windows, macOS) would write
+ * over a protected file while CODEOWNERS and a case-sensitive reader see another name: the canonical form matches a
+ * protected glob but the exact path does not (".CLAUDE/hooks/x", ".claude./x"), or the path differs only in case
+ * from a protected file the base already has. Time O(changed files × rules + files at the base).
+ */
+export function caseVariants(base, root = ROOT) {
+  const sha = mergeBase(base, 'HEAD', root);
+  const rules = protectionRules(loadConfig(root));
+  const changed = git(root, ['diff', '--name-only', '-z', '--no-renames', sha, 'HEAD']);
+  const atBase = git(root, ['ls-tree', '-r', '-z', '--name-only', sha]);
+  if (changed.status !== 0 || atBase.status !== 0) throw new Error('git diff failed');
+  const exactAtBase = new Map(atBase.output.split('\0').filter(Boolean).map((rel) => [canonical(rel), rel]));
+  return changed.output.split('\0').filter(Boolean).filter((rel) => {
+    const form = canonical(rel);
+    const matching = rules.filter((r) => globMatch(r.glob, form));
+    if (matching.length === 0) return false;
+    if (!matching.some((r) => globMatch(r.glob, rel, { ignoreCase: false }))) return true;
+    const before = exactAtBase.get(form);
+    return before !== undefined && before !== rel;
+  });
+}
+
 export const formatFinding = (f) => sanitize(`${f.file}:${f.line} · ${f.severity} · ${f.reason}`);
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -212,6 +236,14 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       process.exit(files.length === 0 ? 0 : 1);
     }
     if (args.length !== 0 && !(args.length === 2 && args[0] === '--base')) throw new Error('usage');
+    if (args.length === 2) {
+      const variants = caseVariants(args[1]);
+      if (variants.length > 0) {
+        for (const f of variants) console.log(`${sanitize(f)} · variante di maiuscole o con punto finale di un file protetto`);
+        console.log(`weakening: ${variants.length} percorsi non giudicabili. Su Windows e macOS scriverebbero sopra un file protetto, mentre CODEOWNERS e chi rivede vedono un altro nome. Usa il nome esatto che il file ha nel ramo base.`);
+        process.exit(2);
+      }
+    }
     const findings = args.length === 2 ? baseFindings(args[1]) : workingTreeFindings();
     for (const f of findings) console.log(formatFinding(f));
     console.log(findings.length === 0 ? 'weakening: nessun indebolimento trovato' : `weakening: ${findings.length} indebolimenti`);

@@ -204,3 +204,35 @@ test('protected: run from a checkout of the base, the rules of the base judge th
   assert.match(r.stdout, /^tsconfig\.json$/m);
   assert.match(r.stdout, /approv/);
 });
+
+// ------------------------------------------------------------------------------- case variants of protected files
+
+/** Commits `rel` straight into the index, so a case variant exists in the tree even on a case-insensitive disk. */
+function commitTreePath(t, repo, rel, content) {
+  const blob = write(tempDir(t), 'blob.txt', content);
+  const sha = git(repo, 'hash-object', '-w', blob).stdout.trim();
+  assert.equal(git(repo, '-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${sha},${rel}`).status, 0);
+  assert.equal(git(repo, '-c', 'core.ignorecase=false', 'commit', '-q', '-m', `add ${rel}`).status, 0);
+}
+
+const baseCli = (repo) => spawnSync(process.execPath, [path.join(repo, '.claude', 'hooks', 'weakening.mjs'), '--base', 'base-branch'], { cwd: repo, encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
+
+for (const rel of ['.CLAUDE/hooks/guard.mjs', '.Claude/settings.json', 'Scripts/check.mjs', 'db/migrations/0001_INIT.sql']) {
+  test(`weakening --base: "${rel}" is a case variant of a protected file and cannot be judged`, (t) => {
+    const repo = makeRepo(t, { files: { 'db/migrations/0001_init.sql': 'create table a();\n' } });
+    git(repo, 'branch', '-f', 'base-branch');
+    commitTreePath(t, repo, rel, 'overwritten\n');
+    const r = baseCli(repo);
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.ok(r.stdout.split('\n').some((l) => l.startsWith(rel)), r.stdout);
+  });
+}
+
+test('weakening --base: an ordinary new file, or a new file under a protected glob with its own name, passes', (t) => {
+  const repo = makeRepo(t, { files: { 'db/migrations/0001_init.sql': 'create table a();\n' } });
+  git(repo, 'branch', '-f', 'base-branch');
+  commitTreePath(t, repo, 'src/New.ts', 'export const y = 1;\n');
+  commitTreePath(t, repo, 'db/migrations/0002_next.sql', 'create table b();\n');
+  const r = baseCli(repo);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});

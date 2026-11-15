@@ -234,10 +234,11 @@ function segmentsMatch(rel, glob) {
   return next[0];
 }
 
-/** True when the repo-relative path (with "/") matches the glob, ignoring case. */
-export function globMatch(glob, rel) {
-  const target = rel.toLowerCase();
-  return expandBraces(glob.toLowerCase()).some((g) => segmentsMatch(target, g));
+/** True when the repo-relative path (with "/") matches the glob, ignoring case unless `ignoreCase` is false. */
+export function globMatch(glob, rel, { ignoreCase = true } = {}) {
+  const fold = (s) => (ignoreCase ? s.toLowerCase() : s);
+  const target = fold(rel);
+  return expandBraces(fold(glob)).some((g) => segmentsMatch(target, g));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
