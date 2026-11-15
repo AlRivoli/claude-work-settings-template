@@ -4,7 +4,10 @@
 // Read tools: denies every `.env*` except .env.example, .env.sample and .env.template.
 // Denies with exit 2 and the reason on stderr; otherwise exits 0 and prints nothing. It never answers "allow",
 // which would skip the permission rules and any other PreToolUse hook. Any doubt denies.
-import { ConfigError, ENV_PROBES, ROOT, WRITE_TOOLS, canonical, expandBraces, globMatch, isEnvSecret, loadConfig, protectionReason, readHookInput, resolveTarget, sanitize } from './lib.mjs';
+import path from 'node:path';
+import {
+  ConfigError, ENV_PROBES, ROOT, WRITE_TOOLS, canonical, expandBraces, globMatch, isEnvSecret, loadConfig, protectionReason, readHookInput, resolveTarget, sanitize, sessionCwd,
+} from './lib.mjs';
 
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob']);
 
@@ -38,12 +41,18 @@ function patternNamesEnv(pattern, { wildcards }) {
   });
 }
 
-function checkRead(tool, input) {
+/** Resolves a tool path against the session cwd; a relative path without a cwd cannot be judged. */
+function targetOf(raw, cwd) {
+  if (typeof raw === 'string' && !path.isAbsolute(raw) && !cwd) deny(`percorso relativo ${shown(raw)} senza la cwd della sessione: negato per prudenza. Usa il percorso assoluto.`);
+  return resolveTarget(raw, ROOT, cwd ?? ROOT);
+}
+
+function checkRead(tool, input, cwd) {
   const paths = tool === 'Read' ? [input.file_path] : [input.path].filter((p) => p !== undefined && p !== null && p !== '');
   if (tool === 'Read' && typeof input.file_path !== 'string') deny(`${tool}: manca file_path, lettura negata per prudenza.`);
   for (const p of paths) {
     if (typeof p !== 'string') deny(`${tool}: percorso non valido, lettura negata per prudenza.`);
-    const target = resolveTarget(p, ROOT);
+    const target = targetOf(p, cwd);
     if (target.problem) deny(`${tool} negato su ${shown(p)}: ${target.problem}.`);
     if (target.basenames.some(isEnvSecret)) deny(`${tool} negato su ${shown(p)}: ${ENV_DENIED}`);
   }
@@ -54,11 +63,11 @@ function checkRead(tool, input) {
   }
 }
 
-function checkWrite(tool, input) {
+function checkWrite(tool, input, cwd) {
   const raw = input[WRITE_TOOLS[tool]];
   if (typeof raw !== 'string') deny(`${tool}: manca ${WRITE_TOOLS[tool]}, scrittura negata per prudenza.`);
-  const target = resolveTarget(raw, ROOT);
-  if (target.problem) deny(`scrittura negata su ${shown(raw)}: ${target.problem}. Usa il percorso normale del file, relativo alla radice del repo.`);
+  const target = targetOf(raw, cwd);
+  if (target.problem) deny(`scrittura negata su ${shown(raw)}: ${target.problem}. Usa il percorso normale del file.`);
   if (target.basenames.some(isEnvSecret)) deny(`scrittura negata su ${shown(raw)}: il file ${ENV_DENIED}`);
   if (target.forms.length === 0) return; // outside the repo: the permission rules decide
   let config;
@@ -77,8 +86,8 @@ try {
   const tool = hook.tool_name;
   const input = hook.tool_input;
   if (input === null || typeof input !== 'object') deny('tool_input mancante, negato per prudenza.');
-  if (Object.hasOwn(WRITE_TOOLS, tool)) checkWrite(tool, input);
-  else if (READ_TOOLS.has(tool)) checkRead(tool, input);
+  if (Object.hasOwn(WRITE_TOOLS, tool)) checkWrite(tool, input, sessionCwd(hook));
+  else if (READ_TOOLS.has(tool)) checkRead(tool, input, sessionCwd(hook));
   else deny(`strumento sconosciuto ${shown(tool)}: negato per prudenza. Chiedi all'umano di controllare il matcher in .claude/settings.json.`);
 } catch (error) {
   // Only a code: an unexpected message may carry an absolute path or a value from the environment.

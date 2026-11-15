@@ -255,17 +255,26 @@ function realOf(abs) {
 }
 
 /**
- * Resolves a path given by a tool against the repo root.
+ * The session folder from hook input, when it is a plain absolute path; otherwise null and only absolute tool
+ * paths can be judged. A tool resolves a relative path against this folder, not against the repo root.
+ */
+export function sessionCwd(hook) {
+  const cwd = hook?.cwd;
+  return typeof cwd === 'string' && path.isAbsolute(cwd) && !cwd.includes('\0') && !/^[\\/]{2}/.test(cwd) ? cwd : null;
+}
+
+/**
+ * Resolves a path given by a tool, relative to `base` (the session cwd), against the repo root.
  * Returns { problem } when the path cannot be reduced with certainty, otherwise
  * { forms: canonical repo-relative forms, realRel, exists, hardlink, basenames }.
  * `forms` is empty when the path is outside the repo.
  */
-export function resolveTarget(raw, root = ROOT) {
+export function resolveTarget(raw, root = ROOT, base = root) {
   if (typeof raw !== 'string' || raw.trim() === '') return { problem: 'percorso mancante' };
   if (raw.includes('\0')) return { problem: 'carattere NUL nel percorso' };
   if (/^[\\/]{2}/.test(raw)) return { problem: 'percorso UNC o di dispositivo' };
   if (raw.replace(/^[A-Za-z]:/, '').includes(':')) return { problem: 'due punti nel percorso (flusso NTFS?)' };
-  const abs = path.resolve(root, raw);
+  const abs = path.resolve(base, raw);
   let resolved;
   let rootReal;
   try {

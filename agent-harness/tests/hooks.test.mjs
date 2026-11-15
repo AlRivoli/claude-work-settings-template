@@ -22,9 +22,23 @@ test('guard: every built-in protection denies a write, with the reason', (t) => 
     for (const tool of ['Edit', 'Write', 'MultiEdit']) {
       const r = runHook(repo, 'guard.mjs', write$(tool, file));
       assert.ok(denied(r), `${tool} ${file} was allowed: ${r.status} ${r.stderr}`);
+      assert.match(r.stderr, /è protetto|dentro \.git/, `${tool} ${file} was denied for another reason: ${r.stderr}`);
     }
   }
   assert.match(runHook(repo, 'guard.mjs', write$('Write', 'tsconfig.json')).stderr, /configura i tipi/);
+});
+
+test('guard: a relative path resolves against the session cwd; without a cwd it is denied', (t) => {
+  const repo = makeRepo(t);
+  const inSrc = (input) => ({ ...input, cwd: path.join(repo, 'src') });
+  assert.ok(denied(runHook(repo, 'guard.mjs', inSrc(write$('Write', '../scripts/check.mjs')))), 'protected file reached from a subfolder');
+  assert.ok(denied(runHook(repo, 'guard.mjs', inSrc(write$('Write', '../.claude/harness.json')))));
+  assert.ok(silent(runHook(repo, 'guard.mjs', inSrc(write$('Write', 'app.ts')))));
+  assert.ok(silent(runHook(repo, 'guard.mjs', inSrc({ tool_name: 'Read', tool_input: { file_path: 'app.ts' } }))));
+  const noCwd = runHook(repo, 'guard.mjs', { ...write$('Write', 'src/app.ts'), cwd: undefined });
+  assert.ok(denied(noCwd), 'a relative path without cwd was allowed');
+  assert.match(noCwd.stderr, /cwd/);
+  assert.ok(silent(runHook(repo, 'guard.mjs', { ...write$('Write', path.join(repo, 'src', 'app.ts')), cwd: undefined })), 'an absolute path needs no cwd');
 });
 
 test('guard: a normal file passes silently, and so does a path outside the repo', (t) => {

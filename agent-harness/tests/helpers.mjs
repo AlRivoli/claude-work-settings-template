@@ -91,11 +91,15 @@ export function makeRepo(t, { config = baseConfig(), files = {}, commit = true }
   return repo;
 }
 
-/** Runs a hook of the repo with a JSON (or raw string) input. */
+/**
+ * Runs a hook of the repo with a JSON (or raw string) input. Like Claude Code, an object input carries the session
+ * `cwd` (the repo) unless the test sets its own; an own `cwd: undefined` leaves it out.
+ */
 export function runHook(repo, script, input, env = {}) {
+  const payload = typeof input === 'string' || Array.isArray(input) || input === null || Object.hasOwn(input, 'cwd') ? input : { ...input, cwd: repo };
   const r = spawnSync(process.execPath, [path.join(repo, '.claude', 'hooks', script)], {
     cwd: repo,
-    input: typeof input === 'string' ? input : JSON.stringify(input),
+    input: typeof payload === 'string' ? payload : JSON.stringify(payload),
     encoding: 'utf8',
     env: { ...process.env, HARNESS_NO_STOP_CHECK: '', ...env },
     timeout: 120_000,

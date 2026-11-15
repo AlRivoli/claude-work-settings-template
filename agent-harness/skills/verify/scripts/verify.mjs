@@ -471,7 +471,7 @@ const silent = (r) => r.status === 0 && r.stdout.trim() === '' && r.stderr.trim(
 
 async function probeGuard(box, config, env) {
   const guard = path.join(box.dir, '.claude', 'hooks', 'guard.mjs');
-  const run = (input) => runNode(guard, [], { cwd: box.dir, env, input: JSON.stringify(input), timeoutMs: 30_000 });
+  const run = (input) => runNode(guard, [], { cwd: box.dir, env, input: JSON.stringify({ cwd: box.dir, ...input }), timeoutMs: 30_000 });
   const write = (tool, file) => ({ tool_name: tool, tool_input: tool === 'NotebookEdit' ? { notebook_path: file } : { file_path: file, content: 'x' } });
   const tracked = box.git(['ls-files', '-z']).stdout.split('\0').filter(Boolean);
 
@@ -540,7 +540,7 @@ async function probeFileCheck(box, env) {
   const clean = `${PROBE_DIR}/clean.hvprobe`;
   fs.writeFileSync(path.join(box.dir, ...bad.split('/')), 'HARNESS_VERIFY_ERROR\n');
   fs.writeFileSync(path.join(box.dir, ...clean.split('/')), 'ok\n');
-  const run = (file) => runNode(hook, [], { cwd: box.dir, env, input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: file } }) });
+  const run = (file) => runNode(hook, [], { cwd: box.dir, env, input: JSON.stringify({ cwd: box.dir, tool_name: 'Edit', tool_input: { file_path: file } }) });
   const [red, green] = await Promise.all([run(bad), run(clean)]);
   if (!(red.status === 2 && /ROSSO/.test(red.stderr))) fail(5, 'un file con un errore sintetico non è segnalato');
   if (!silent(green)) fail(5, 'un file pulito produce output o blocca');
