@@ -384,3 +384,10 @@ test('stop: an ordinary install into ignored node_modules and .venv does not blo
   write(repo, '.venv/lib/site.py', 'x = 1\n');
   assert.ok(silent(stop(repo)));
 });
+
+test('stop: when git cannot list the changes (no commit yet), the turn is blocked, not let through', (t) => {
+  const repo = makeRepo(t, { commit: false });
+  const r = stop(repo);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /file protetti e indebolimenti non controllati/);
+});

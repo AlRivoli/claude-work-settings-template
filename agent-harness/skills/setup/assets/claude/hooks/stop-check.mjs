@@ -60,7 +60,10 @@ function changedFiles() {
 function problems(config) {
   const found = [];
   const changed = changedFiles();
-  if (changed) {
+  if (!changed) {
+    // Skipping these checks in silence would let a weakened diff end the turn.
+    found.push('git non sa dire cosa è cambiato rispetto a HEAD (il repo non ha ancora un commit, oppure git non risponde): file protetti e indebolimenti non controllati, il turno resta aperto. Se il repo non ha commit, chiedi all\'umano di farne uno.');
+  } else {
     const rules = protectionRules(config);
     const committed = committedFiles(ROOT);
     const touched = changed.filter((rel) => {
