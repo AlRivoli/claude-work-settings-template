@@ -34,6 +34,10 @@ protected-files:
   image: node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  # Exit 1 (a protected file changed, a person must approve) is a warning, so the pipeline can still succeed once
+  # approved; exit 2 (the change cannot be judged) and any other failure stay red.
+  allow_failure:
+    exit_codes: [1]
   script:
     - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - BASE_SHA="$(git rev-parse FETCH_HEAD)"

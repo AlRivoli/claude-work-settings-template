@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { globMatch, protectionRules, validateConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { LAYERS, denyRules, mergeSettings, SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
+import { scanDiff } from '../skills/setup/assets/claude/hooks/weakening.mjs';
 import { APPLY_LAYER, ASSETS, PLUGIN, git, tempDir, write } from './helpers.mjs';
 
 function project(t, files, branch = 'harness/setup') {
@@ -114,6 +115,10 @@ test('setup: a Python-only repo gets check.py and never a Node command', (t) => 
   assert.match(ci, /python -I scripts\/check\.py/);
   assert.doesNotMatch(ci.split('\nweakening:')[0], /\bnpm\b/);
   assert.ok(ci.includes('- node /tmp/harness-base/.claude/hooks/weakening.mjs --protected "$BASE_SHA" "$CI_COMMIT_SHA"'), 'the base scripts judge the merge request');
+  // "Approval needed" (exit 1) is a warning; "cannot judge" (exit 2) stays red. The weakening scan accepts this form.
+  const protectedJob = ci.slice(ci.indexOf('\nprotected-files:'));
+  assert.match(protectedJob, /\n {2}allow_failure:\n {4}exit_codes: \[1\]\n/);
+  assert.deepEqual(scanDiff(`diff --git a/.gitlab-ci.yml b/.gitlab-ci.yml\n+++ b/.gitlab-ci.yml\n@@ -0,0 +1,${ci.split('\n').length} @@\n${ci.split('\n').map((l) => `+${l}`).join('\n')}\n`), []);
   assert.match(fs.readFileSync(path.join(repo, '.gitlab', 'CODEOWNERS'), 'utf8'), /^\*\*\/conftest\.py @OWNER$/m);
   const python = ['python3', 'python', 'py'].find((p) => spawnSync(p, ['--version'], { timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] }).status === 0);
   if (python) {
