@@ -157,7 +157,7 @@ describe('verify', { concurrency: 4, timeout: 600_000 }, () => {
 
   it('FAIL: a weakened test is not seen', async () => {
     const repo = copy();
-    edit(repo, '.claude/hooks/weakening.mjs', (t) => t.replace('export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {', '$&\n  return [];'));
+    edit(repo, '.claude/hooks/weakening.mjs', (t) => t.replace(/^export function scanDiff\(.*\) \{/m, '$&\n  return [];'));
     commitAll(repo);
     const r = await verify(repo);
     assert.equal(r.status, 1);

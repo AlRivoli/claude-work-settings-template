@@ -45,8 +45,17 @@ const ADDED = [
   ['pyproject.toml', `extend-${'ignore'} = ["E501"]`],
   ['setup.cfg', `${'ignore'}_errors = true`],
   ['tox.ini', `${'norecursedirs'} = tests/slow`],
-  ['package.json', `    "${'testPathIgnorePatterns'}": ["/slow/"],`],
+  ['package.json', `  "jest": { "${'testPathIgnorePatterns'}": ["/slow/"] },`],
   ['package.json', `"test": "pytest -${'m'} 'not slow'"`],
+  // MED-2: options that make pytest collect or run nothing, and keys that choose which files are tests.
+  ...['--co', '--collect-only', '--setup-only', '--setup-plan', '--version', '-h', '--help', '--fixtures', '--markers', '-p no:python', '-pno:python']
+    .map((option) => ['pyproject.toml', `addopts = "${option}"`]),
+  ['pytest.ini', `addopts = -q --${'co'}`],
+  ['pyproject.toml', `${'python_files'} = ["test_smoke*.py"]`],
+  ['pyproject.toml', `${'python_functions'} = ["test_smoke*"]`],
+  ['setup.cfg', `${'python_classes'} = Smoke`],
+  ['jest.config.js', `  ${'testMatch'}: ['**/smoke/**'],`],
+  ['jest.config.js', `  ${'roots'}: ['<rootDir>/smoke'],`],
 ];
 for (const [file, line] of ADDED) {
   test(`weakening: an added "${line.trim().slice(0, 40)}" is found`, () => {
@@ -55,6 +64,36 @@ for (const [file, line] of ADDED) {
     assert.match(found[0], new RegExp(`^${file.replace(/[.]/g, '\\.')}:7 `));
   });
 }
+
+// In package.json the selection keys count only inside the "jest" object: elsewhere "roots" or "testMatch" can be a
+// dependency or another tool's setting. The object is found in the file as it is after the change.
+const JEST_KEYS = ['testMatch": ["**/smoke/**"]', 'roots": ["<rootDir>/smoke"]', 'testRegex": "smoke"', 'passWithNoTests": true', 'testPathIgnorePatterns": ["/src/"]'];
+for (const key of JEST_KEYS) {
+  test(`weakening: "${key.split('"')[0]}" added inside the jest object of package.json is found`, () => {
+    const lines = ['{', '  "name": "x",', '  "jest": {', `    "${key}`, '  }', '}'];
+    assert.deepEqual(reasons(diff('package.json', lines.map((l) => `+${l}`))), ['package.json:4 alta test tolti dalla raccolta o dalla selezione']);
+    const inline = ['{', `  "jest": { "${key} },`, '  "name": "x"', '}'];
+    assert.deepEqual(reasons(diff('package.json', inline.map((l) => `+${l}`))), ['package.json:2 alta test tolti dalla raccolta o dalla selezione']);
+  });
+}
+
+test('weakening: a jest key added to an existing jest object is found from the file after the change; outside it is not', () => {
+  const after = ['{', '  "jest": {', '    "verbose": true,', '    "testMatch": ["**/smoke/**"]', '  },', '  "dependencies": {', '    "roots": "^1.0.0"', '  },', '  "other": { "testMatch": 1 }', '}'].join('\n');
+  const scan = (line, text) => scanDiff(diff('package.json', [`+${text}`], line), { postImage: () => after }).map((f) => `${f.line} ${f.reason}`);
+  assert.deepEqual(scan(4, '    "testMatch": ["**/smoke/**"]'), ['4 test tolti dalla raccolta o dalla selezione']);
+  assert.deepEqual(scan(7, '    "roots": "^1.0.0"'), [], 'a dependency named roots');
+  assert.deepEqual(scan(9, '  "other": { "testMatch": 1 }'), [], 'another object');
+});
+
+test('weakening: a jest key added to an existing jest object of package.json is found, in the working tree and against a base', (t) => {
+  const repo = makeRepo(t, { files: { 'package.json': '{\n  "name": "x",\n  "jest": {\n    "verbose": true\n  }\n}\n' } });
+  git(repo, 'branch', '-f', 'base-branch');
+  write(repo, 'package.json', '{\n  "name": "x",\n  "jest": {\n    "verbose": true,\n    "passWithNoTests": true\n  }\n}\n');
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line}`), ['package.json:5']);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'weaken');
+  assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file}:${f.line}`), ['package.json:5']);
+});
 
 test('weakening: assertions taken out are found, assertions moved are not', () => {
   const removed = diff('src/a.test.ts', ['-  expect(sum(1, 2)).toBe(3);', '-  assert.equal(x, 1);', '+  expect(sum(1, 2)).toBeDefined();']);

@@ -44,16 +44,21 @@ const ADDED = [
 ];
 // In a test-runner or tool configuration file (THRESHOLD_FILE), on any added line, continuation lines included.
 const SELECTION = 'test tolti dalla raccolta o dalla selezione';
-// An option that narrows the run. Not "-m <module>" ("python -m pytest", "coverage run -m pytest", "py -3 -m pip"),
-// which runs a module, nor longer options that only start the same (--ignore-path, --ignore-scripts). Not used in
-// package.json, where scripts run every kind of tool; a pytest command there is still caught by the rule above.
+// An option that narrows the run, or that makes the runner collect, list or print instead of running the tests
+// (--co, --setup-plan, --version, -p no:python). Not "-m <module>" ("python -m pytest", "coverage run -m pytest",
+// "py -3 -m pip"), which runs a module, nor longer options that only start the same (--ignore-path, --ignore-scripts).
+// Not used in package.json, where scripts run every kind of tool; a pytest command there is still caught by the rule
+// above.
 const CONFIG_OPTION = {
   severity: 'alta',
   reason: SELECTION,
-  re: /(?:^|[\s"'[,=])(?:-k|-m(?!\s*(?:pytest|py\.test|unittest|coverage|pip|mypy|ruff|black|flake8|pylint|tox|nox|build|venv|http)\b)|--ignore(?:-glob)?(?![\w-])|--deselect\b)(?<!\bpy(?:thon[\d.]*)?\s+-m)/,
+  re: /(?:^|[\s"'[,=])(?:-k|-m(?!\s*(?:pytest|py\.test|unittest|coverage|pip|mypy|ruff|black|flake8|pylint|tox|nox|build|venv|http)\b)|--ignore(?:-glob)?(?![\w-])|--deselect\b|--co(?![\w-])|--collect-only\b|--setup-(?:only|plan)\b|--version\b|-h(?![\w-])|--help\b|--fixtures\b|--markers\b|-p\s*no:)(?<!\bpy(?:thon[\d.]*)?\s+-m)/,
 };
-// Keys that choose where tests are collected.
-const CONFIG_KEY = { severity: 'alta', reason: SELECTION, re: /^\s*["']?(?:testpaths|norecursedirs|\w*PathIgnorePatterns|ignorePatterns)["']?\s*[:=](?!=)/ };
+// Keys that choose where tests are collected and which files, classes or functions are tests.
+const SELECTION_KEYS = 'testpaths|norecursedirs|\\w*PathIgnorePatterns|ignorePatterns|python_(?:files|classes|functions)|testMatch|testRegex|roots|passWithNoTests';
+const CONFIG_KEY = { severity: 'alta', reason: SELECTION, re: new RegExp(`^\\s*["']?(?:${SELECTION_KEYS})["']?\\s*[:=](?!=)`) };
+// The same keys inside the "jest" object of package.json, anywhere on the line ("jest": { "roots": [...] }).
+const JEST_KEY = new RegExp(`"(?:${SELECTION_KEYS})"\\s*:`);
 // Keys that switch a lint, type or coverage rule off (extend-ignore, ignore_errors, per-file-ignores). Not in
 // package.json, where "ignore" is also the name of a common dependency. "pkg-ignore==1.0" is a requirement, not a key.
 const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: /^\s*["']?(?=[a-z_])[\w.-]*ignore[\w.-]*["']?\s*[:=](?!=)/i };
@@ -63,6 +68,40 @@ const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|cove
 const THRESHOLD = /\b((?:[\w-]*(?:threshold|fail[_-]under)[\w-]*)|branches|functions|lines|statements)["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i;
 
 const C_ESCAPES = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
+const PACKAGE_JSON = /(?:^|\/)package\.json$/i;
+const JEST_OPEN = /"jest"\s*:\s*\{/y;
+
+/**
+ * Line number (from 1) → the part of that line inside a `"jest": { … }` object of a package.json, so a key counts only
+ * there and not in "dependencies" or another tool's block. Strings are skipped, braces counted. O(text length).
+ */
+function jestParts(lines) {
+  const parts = new Map();
+  let depth = 0;
+  lines.forEach((line, index) => {
+    let from = depth > 0 ? 0 : -1;
+    let inString = false;
+    const keep = (to) => parts.set(index + 1, `${parts.get(index + 1) ?? ''}${line.slice(from, to)} `);
+    for (let i = 0; i < line.length; i += 1) {
+      const c = line[i];
+      if (inString) {
+        if (c === '\\') i += 1;
+        else if (c === '"') inString = false;
+      } else if (depth === 0 && c === '"' && ((JEST_OPEN.lastIndex = i), JEST_OPEN.test(line))) {
+        depth = 1;
+        from = JEST_OPEN.lastIndex;
+        i = from - 1;
+      } else if (c === '"') inString = true;
+      else if (depth > 0 && c === '{') depth += 1;
+      else if (depth > 0 && c === '}' && --depth === 0) {
+        keep(i);
+        from = -1;
+      }
+    }
+    if (depth > 0) keep(line.length);
+  });
+  return parts;
+}
 
 /**
  * The file of a "+++" header: null for /dev/null, the name after "b/", unquoted when git quoted it. Any other form
@@ -78,8 +117,12 @@ function newSideName(text) {
   throw new Error('unexpected diff header');
 }
 
-/** Findings in a unified diff (`git diff -U0`). Each is { file, line, severity, reason }. Throws on a header it cannot read. */
-export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {
+/**
+ * Findings in a unified diff (`git diff -U0`). Each is { file, line, severity, reason }. Throws on a header it cannot read.
+ * `postImage(file)` returns a file as it is after the change, or null: a package.json needs it to know where its
+ * "jest" object is, since -U0 shows only the changed lines. Without it, only the lines of the diff are used.
+ */
+export function scanDiff(diff, { exclude = HARNESS_OWNED, postImage = () => null } = {}) {
   const findings = [];
   let file = null;
   let skip = true;
@@ -87,6 +130,16 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {
   let line = 0;
   let stats = null;
   const flush = () => {
+    if (stats?.packageLines) {
+      const text = postImage(stats.file);
+      const lines = typeof text === 'string' ? text.split(/\r?\n/) : [];
+      if (typeof text !== 'string') for (const [n, line] of stats.packageLines) lines[n - 1] = line;
+      const inJest = jestParts(Array.from(lines, (l) => l ?? ''));
+      for (const [n, , added] of stats.packageLines) {
+        const seen = findings.some((f) => f.file === stats.file && f.line === n && f.reason === SELECTION);
+        if (added && !seen && JEST_KEY.test(inJest.get(n) ?? '')) findings.push({ file: stats.file, line: n, severity: 'alta', reason: SELECTION });
+      }
+    }
     if (stats && stats.removedAsserts > stats.addedAsserts) {
       findings.push({ file: stats.file, line: stats.firstRemoved, severity: 'alta', reason: `asserzioni tolte (${stats.removedAsserts - stats.addedAsserts})` });
     }
@@ -103,7 +156,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {
     if (header && raw.startsWith('+++ ')) {
       file = newSideName(raw.slice(4).replace(/\t$/, ''));
       skip = !file || exclude.some((g) => globMatch(g, canonical(file)));
-      stats = skip ? null : { file, removedAsserts: 0, addedAsserts: 0, firstRemoved: 0, thresholds: new Map(), configFile: THRESHOLD_FILE.test(file) };
+      stats = skip ? null : { file, removedAsserts: 0, addedAsserts: 0, firstRemoved: 0, thresholds: new Map(), configFile: THRESHOLD_FILE.test(file), packageLines: PACKAGE_JSON.test(file) ? [] : null };
       continue;
     }
     const hunk = raw.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
@@ -115,7 +168,9 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {
     if (header || skip) continue;
     if (raw.startsWith('+')) {
       const text = raw.slice(1);
-      const rules = !stats.configFile ? ADDED : [...ADDED, CONFIG_KEY, ...(/(?:^|\/)package\.json$/i.test(file) ? [] : [CONFIG_OPTION, IGNORE_KEY])];
+      // package.json: its selection keys are judged at flush, inside the "jest" object only.
+      const rules = !stats.configFile ? ADDED : [...ADDED, ...(stats.packageLines ? [] : [CONFIG_KEY, CONFIG_OPTION, IGNORE_KEY])];
+      stats.packageLines?.push([line, text, true]);
       // One finding per reason and line: a general rule and a configuration rule may see the same option.
       const reasonsHere = new Set(rules.filter((rule) => rule.re.test(text)).map((rule) => `${rule.severity}\0${rule.reason}`));
       for (const key of reasonsHere) {
@@ -136,7 +191,10 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED } = {}) {
       }
       const t = stats.configFile && text.match(THRESHOLD);
       if (t) stats.thresholds.set(t[1].toLowerCase(), Number(t[2]));
-    } else if (raw.startsWith(' ')) line += 1;
+    } else if (raw.startsWith(' ')) {
+      stats.packageLines?.push([line, raw.slice(1), false]);
+      line += 1;
+    }
   }
   flush();
   return findings;
@@ -176,7 +234,14 @@ const unreadable = (files, exclude = HARNESS_OWNED) => files.filter((rel) => !ex
 export function workingTreeFindings(root = ROOT, deadline = Infinity) {
   const tracked = readDiff(root, ['HEAD'], deadline);
   const untracked = untrackedAsDiff(root, deadline);
-  return [...unreadable([...tracked.tooLarge, ...untracked.tooLarge]), ...scanDiff(tracked.text + untracked.diff)];
+  const postImage = (rel) => {
+    try {
+      return fs.readFileSync(path.join(root, rel), 'utf8');
+    } catch {
+      return null;
+    }
+  };
+  return [...unreadable([...tracked.tooLarge, ...untracked.tooLarge]), ...scanDiff(tracked.text + untracked.diff, { postImage })];
 }
 
 /** The merge-base of two refs. Refs never read as options. Throws when git cannot answer. */
@@ -192,7 +257,11 @@ function mergeBase(base, head, root) {
 export function baseFindings(base, root = ROOT) {
   const sha = mergeBase(base, 'HEAD', root);
   const { text, tooLarge } = readDiff(root, [sha, 'HEAD']);
-  return [...unreadable(tooLarge), ...scanDiff(text)];
+  const postImage = (rel) => {
+    const r = git(root, ['show', `HEAD:${rel}`]);
+    return r.status === 0 ? r.output : null;
+  };
+  return [...unreadable(tooLarge), ...scanDiff(text, { postImage })];
 }
 
 /**
