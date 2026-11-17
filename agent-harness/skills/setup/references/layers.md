@@ -29,7 +29,8 @@ Ogni strato chiude un modo preciso in cui l'agente sbaglia. `apply-layer.mjs <N>
 - **S6.** Dopo `stop.maxAttempts` blocchi l'hook lascia andare e dice all'umano che il check è ROSSO.
   - Le run non presidiate saltano lo Stop solo con due consensi: `stop.allowUnattendedSkip: true` e `HARNESS_NO_STOP_CHECK=1`.
 - **S7.** Le regole `deny` nominano le varianti di `.env` una per una, così `.env.example`, `.env.sample` e `.env.template` restano leggibili. L'hook di lettura nega ogni altra variante agli strumenti Read, Grep e Glob.
-  - Limite: una ricerca su una cartella intera non nomina il file. Lì valgono le `deny` e il `.gitignore`.
+  - Un glob di Grep fa leggere a ripgrep anche i file nascosti e ignorati: l'hook aggiunge in coda le esclusioni dei `.env` (`allow` dentro il progetto, `ask` fuori) e nega un glob fatto solo di `*`.
+  - Limite: una ricerca senza glob non nomina il file, lì decide il `.gitignore`. Due hook che riscrivono la stessa chiamata Grep non hanno un comportamento documentato: l'harness ne registra uno solo.
 - **S8.** Lo attiva l'umano con `git config core.hooksPath .githooks`. In un worktree collegato quella configurazione è condivisa: decide l'umano.
 - **S9.**
   - GitHub: action fissate per SHA con la versione in commento, `permissions: contents: read`, nessun segreto; Dependabot aggiorna i pin.

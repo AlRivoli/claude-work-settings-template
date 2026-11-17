@@ -143,6 +143,16 @@ test('settings: merging keeps the existing keys and never duplicates a hook or a
   }
 });
 
+// The read guard rewrites a Grep's input. Claude Code does not document how the updatedInput of two hooks on one call
+// combine, so the harness registers one hook, and only one, that Grep reaches.
+test('settings: exactly one PreToolUse hook of the harness runs on Grep', () => {
+  let merged = {};
+  for (const n of Object.keys(SETTINGS_FRAGMENTS)) merged = mergeSettings(merged, SETTINGS_FRAGMENTS[n]);
+  const onGrep = merged.hooks.PreToolUse.filter((e) => new RegExp(`^(?:${e.matcher ?? '.*'})$`).test('Grep')).flatMap((e) => e.hooks);
+  assert.equal(onGrep.length, 1);
+  assert.match(onGrep[0].command, /\/guard\.mjs"$/);
+});
+
 // .env.keys (dotenvx private keys) and .env.me (dotenv-vault token) unlock every encrypted .env: never drop them.
 const MUST_DENY = ['.env', '.env.local', '.env.production.local', '.env.keys', '.env.me', '.env.vault', '.env.dev', '.env.development',
   '.env.test', '.env.ci', '.env.e2e', '.env.qa', '.env.uat', '.env.stage', '.env.staging', '.env.preprod', '.env.prod', '.env.production', 'id_ed25519', 'server.pem'];

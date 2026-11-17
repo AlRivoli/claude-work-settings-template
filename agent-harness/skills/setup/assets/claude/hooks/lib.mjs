@@ -338,6 +338,27 @@ export const isEnvSecret = (base) => base.startsWith('.env') && !ENV_READABLE.ha
 /** Secret names a search glob is tested against: if a wildcard reaches one, the search can read it. */
 export const ENV_PROBES = ['.env', '.env.bak', '.env.x', '.env.local', '.env.x.local', '.env.production', '.env.development', '.envrc'];
 
+/**
+ * Negated ripgrep globs that keep every name isEnvSecret() flags out of a Grep, whatever the earlier globs include:
+ * in ripgrep the last glob that matches decides. ripgrep globs are case-sensitive, Windows too, and have no "except":
+ * letters become [eE] classes, and each readable template is carved out letter by letter. A name that leaves every
+ * template at some letter, stops short of one or goes past one ("example.bak", "example.") is excluded. O(total
+ * length of the template names) globs, built once.
+ */
+export const ENV_GREP_EXCLUDES = (() => {
+  const letter = (c) => `[${c}${c.toUpperCase()}]`;
+  const env = `[.]${[...'env'].map(letter).join('')}`;
+  const globs = [env, `${env}[!.]*`];
+  const carve = (prefix, rests) => {
+    if (!rests.includes('')) globs.push(prefix);
+    const next = [...new Set(rests.filter(Boolean).map((r) => r[0]))];
+    globs.push(next.length === 0 ? `${prefix}?*` : `${prefix}[!${next.map((c) => c + c.toUpperCase()).join('')}]*`);
+    for (const c of next) carve(prefix + letter(c), rests.filter((r) => r[0] === c).map((r) => r.slice(1)));
+  };
+  carve(`${env}[.]`, [...ENV_READABLE].map((name) => name.slice('.env.'.length)));
+  return globs.map((g) => `!${g}`);
+})();
+
 // Protections no configuration can remove.
 const BUILTIN = [
   { glob: '.claude/harness.json', reason: 'È la configurazione dell\'harness e la gestisce l\'umano. Se vuoi un cambio, descrivilo nella risposta finale.' },
