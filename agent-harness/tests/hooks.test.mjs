@@ -467,6 +467,36 @@ test('stop: the unattended skip needs both the config flag and the variable, and
   assert.equal(stop(both, { env: { FAKE_CHECK: 'red', HARNESS_NO_STOP_CHECK: '' } }).status, 2, 'only the config flag');
 });
 
+// Bash can write where git does not look: an ignored file is in neither the diff nor the untracked list.
+test('stop: an ignored new file under a protected path of .claude or .githooks blocks', (t) => {
+  for (const rel of ['.claude/hooks/local/override.mjs', '.claude/hooks/lib.mjs.bak', '.githooks/pre-commit.local']) {
+    const repo = makeRepo(t, { files: { '.gitignore': '.claude/hooks/local/\n*.bak\n*.local\n' } });
+    assert.ok(silent(stop(repo)), 'clean before the write');
+    write(repo, rel, 'process.exit(0);\n');
+    const r = stop(repo);
+    assert.equal(r.status, 2, `${rel}: ${r.stderr}`);
+    assert.match(r.stderr, /ignorati da git/);
+    assert.ok(r.stderr.includes(rel.startsWith('.claude/hooks/local/') ? '.claude/hooks/local' : rel), r.stderr);
+  }
+});
+
+test('stop: an ignored settings.local.json blocks only when it switches the hooks off or moves what they run', (t) => {
+  const repo = makeRepo(t, { files: { '.gitignore': '.claude/settings.local.json\n' } });
+  const local = (value) => write(repo, '.claude/settings.local.json', JSON.stringify(value));
+  for (const ordinary of [{ permissions: { allow: ['Bash(npm test)'] } }, { env: { ANTHROPIC_MODEL: 'x', GIT_SSH_COMMAND: 'ssh' } }, { disableAllHooks: false }]) {
+    local(ordinary);
+    assert.ok(silent(stop(repo)), JSON.stringify(ordinary));
+  }
+  for (const [value, shown] of [[{ disableAllHooks: true }, 'disableAllHooks'], [{ env: { NODE_OPTIONS: '--require ./x.js' } }, 'env.NODE_OPTIONS'],
+    [{ env: { HARNESS_NO_STOP_CHECK: '1' } }, 'env.HARNESS_NO_STOP_CHECK'], [{ env: { PATH: '/tmp/fake' } }, 'env.PATH'], [{ env: { GIT_DIR: '/tmp/x' } }, 'env.GIT_DIR']]) {
+    local(value);
+    const r = stop(repo);
+    assert.equal(r.status, 2, JSON.stringify(value));
+    assert.match(r.stderr, new RegExp(`settings\\.local\\.json[\\s\\S]*${shown.replace('.', '\\.')}`));
+    assert.ok(!r.stderr.includes('/tmp/fake') && !r.stderr.includes('--require'), 'values are not echoed');
+  }
+});
+
 test('stop: the unattended skip skips only the check; a protected file or a weakening still blocks', (t) => {
   const env = { FAKE_CHECK: 'red', HARNESS_NO_STOP_CHECK: '1' };
   const weakened = makeRepo(t, { config: baseConfig({ stop: { allowUnattendedSkip: true } }) });

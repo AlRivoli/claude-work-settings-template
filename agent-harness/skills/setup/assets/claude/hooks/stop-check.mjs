@@ -2,7 +2,8 @@
 // agent-harness Stop hook (S6): the turn does not end while
 //   - the single check is red (a check that does not start is red),
 //   - the diff against HEAD adds skip/only markers or other weakenings,
-//   - a protected file differs from HEAD.
+//   - a protected file differs from HEAD, or one that git ignores sits under .claude or .githooks,
+//   - .claude/settings.local.json switches the hooks off or moves what they run.
 // Exit 2 sends the reason back to the model. After stop.maxAttempts blocks in a row it lets go (exit 0) and tells
 // the human the check is RED. `stop_hook_active` only counts attempts, it never lets a red check through.
 // The counter lives outside the repo, one file per session; rewriting it can only bring the RED message forward.
@@ -101,17 +102,60 @@ function writeAttempts(file, attempts) {
   }
 }
 
+// Pinned to this work tree like every scanner call (gitScanConfig): a core.worktree in the repo config cannot point
+// git elsewhere.
+const git = (args) => runProgram(['git', ...gitScanConfig(ROOT), ...args], { root: ROOT, allowed: new Set(['git']), timeoutMs: timeLeft(DEADLINE, GIT_CAP_MS) });
+
 /**
  * Files that differ from HEAD (tracked, staged or not, and untracked), or null when git cannot say. Without rename
  * detection: a protected file moved away with git mv is listed by its old name too.
  */
 function changedFiles() {
-  const git = (args) => runProgram(['git', ...gitScanConfig(ROOT), ...args], { root: ROOT, allowed: new Set(['git']), timeoutMs: timeLeft(DEADLINE, GIT_CAP_MS) });
   if (git(['rev-parse', '--verify', '-q', 'HEAD']).status !== 0) return null;
   const tracked = git(['diff', '--name-only', '-z', '--no-renames', 'HEAD']);
   const untracked = git([...UNTRACKED.config, ...UNTRACKED.args]);
   if (tracked.status !== 0 || untracked.status !== 0) return null;
   return [...tracked.output.split('\0'), ...untracked.output.split('\0')].filter(Boolean);
+}
+
+const LOCAL_SETTINGS = '.claude/settings.local.json';
+
+/**
+ * Protected files under .claude and .githooks that git ignores: neither the diff nor the untracked list shows them,
+ * so a hook file Bash drops there would pass in silence. Only these two folders: elsewhere an ignored protected file
+ * can be ordinary (an ignored lockfile), and node_modules and .venv have no baseline to compare with. A wholly
+ * ignored folder comes as one entry (--directory). Ignored means by the project's .gitignore files, as for the
+ * untracked list (UNTRACKED). settings.local.json is Claude Code's own: judged by its content. null when git cannot say.
+ */
+function ignoredProtected(rules) {
+  const r = git([...UNTRACKED.config, 'ls-files', '--others', '--ignored', '--exclude-per-directory=.gitignore', '--directory', '-z', '--', '.claude', '.githooks']);
+  if (r.status !== 0) return null;
+  return r.output.split('\0').filter(Boolean).filter((rel) => {
+    const form = canonical(rel.replace(/\/$/, ''));
+    return form !== STATUS_FILE && form !== LOCAL_SETTINGS && rules.some((rule) => !rule.onlyIfCommitted && globMatch(rule.glob, form));
+  });
+}
+
+// Variables that change what the hooks and the check load or run, or which repository git reads.
+const STEERING_ENV = /^(?:HARNESS_NO_STOP_CHECK|NODE_OPTIONS|NODE_PATH|PATH|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_\w+|GIT_(?:DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|EXEC_PATH|CONFIG\w*))$/i;
+
+/**
+ * What .claude/settings.local.json switches off or steers, by key name only, never a value. Claude Code writes the
+ * file itself (the permissions it was told to remember) and git usually ignores it, so it is judged by these keys,
+ * not by its presence. ponytail: a denylist of the keys that matter today; hooks it adds run beside the harness's.
+ */
+function localSettingsSwitches() {
+  const file = path.join(ROOT, '.claude', 'settings.local.json');
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size > 1024 * 1024) return [];
+  let value;
+  try {
+    value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    return []; // Claude Code does not load it either
+  }
+  const env = value?.env !== null && typeof value?.env === 'object' ? Object.keys(value.env) : [];
+  return [...(value?.disableAllHooks === true ? ['disableAllHooks'] : []), ...env.filter((k) => STEERING_ENV.test(k)).map((k) => `env.${k}`)];
 }
 
 /** Every reason to block, as text for the model; empty when the turn may end. */
@@ -130,6 +174,11 @@ function problems(config, skipCheck) {
       return form !== STATUS_FILE && rules.some((r) => globMatch(r.glob, form) && (!r.onlyIfCommitted || !committed || committed.has(form)));
     });
     if (touched.length > 0) found.push(`File protetti diversi da HEAD:\n${fence(touched.join('\n'), config.output)}\n${NOT_YOURS}`);
+    const hidden = ignoredProtected(rules);
+    if (hidden === null) found.push('git non sa elencare i file ignorati sotto .claude e .githooks: file protetti non controllati, il turno resta aperto.');
+    else if (hidden.length > 0) found.push(`File protetti ignorati da git, sotto .claude o .githooks:\n${fence(hidden.join('\n'), config.output)}\n${NOT_YOURS}`);
+    const switches = localSettingsSwitches();
+    if (switches.length > 0) found.push(`${LOCAL_SETTINGS} spegne gli hook dell'harness o cambia cosa eseguono (${switches.join(', ')}). ${NOT_YOURS}`);
     const weak = workingTreeFindings(ROOT, DEADLINE);
     if (weak.length > 0) {
       found.push(`Il diff indebolisce i controlli:\n${fence(weak.map(formatFinding).join('\n'), config.output)}\nTogli il marcatore e correggi il codice o il test. Se non l'hai aggiunto tu: ${NOT_YOURS.toLowerCase()}`);
