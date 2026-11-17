@@ -77,6 +77,12 @@ function buildAdapted() {
       write(repo, 'AGENTS.md', `${AGENTS}`);
       git(repo, 'add', 'AGENTS.md');
     }
+    if (n === 9) {
+      // The human step after S9: a real owner in place of the placeholder.
+      const owners = path.join(repo, '.github', 'CODEOWNERS');
+      fs.writeFileSync(owners, fs.readFileSync(owners, 'utf8').replace(/^(?!#)(.*) @OWNER$/gm, '$1 @demo-org/maintainers'));
+      git(repo, 'add', '.github/CODEOWNERS');
+    }
     if (n === 2) {
       const configFile = path.join(repo, '.claude', 'harness.json');
       const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
@@ -182,6 +188,23 @@ describe('verify', { concurrency: 4, timeout: 600_000 }, () => {
     assert.match(r.stdout, /actions\/checkout@v4/);
   });
 
+  it('FAIL: CODEOWNERS still has the @OWNER placeholder, or is missing; another place the platform reads is accepted', async () => {
+    const placeholder = copy();
+    edit(placeholder, '.github/CODEOWNERS', (t) => t.replace(/^\/\.claude\/harness\.json .*$/m, '/.claude/harness.json @OWNER'));
+    commitAll(placeholder);
+    assert.match((await expectOnly(placeholder, 'S9')).stdout, /\.github\/CODEOWNERS.*@OWNER/);
+
+    const missing = copy();
+    fs.rmSync(path.join(missing, '.github', 'CODEOWNERS'));
+    commitAll(missing);
+    assert.match((await expectOnly(missing, 'S9')).stdout, /manca CODEOWNERS/);
+
+    const moved = copy();
+    fs.renameSync(path.join(moved, '.github', 'CODEOWNERS'), path.join(moved, 'CODEOWNERS'));
+    commitAll(moved);
+    assert.equal(layers((await verify(moved)).stdout).S9, 'PASS');
+  });
+
   it('FAIL: .env readable', async () => {
     const repo = copy();
     editJson(repo, '.claude/settings.json', (s) => ({ ...s, permissions: { ...s.permissions, deny: s.permissions.deny.filter((r) => r !== 'Read(./.env)') } }));
@@ -278,6 +301,7 @@ describe('verify', { concurrency: 4, timeout: 600_000 }, () => {
     const repo = copy();
     const sha = 'a'.repeat(64);
     write(repo, '.gitlab-ci.yml', `check:\n  # node · pinned: 2020-01-01\n  image: node:22@sha256:${sha}\n  script:\n    - node scripts/check.mjs\n`);
+    fs.copyFileSync(path.join(repo, '.github', 'CODEOWNERS'), path.join(repo, 'docs', 'CODEOWNERS')); // GitLab does not read .github/
     commitAll(repo);
     const old = await verify(repo);
     assert.equal(layers(old.stdout).S9, 'WARN', old.stdout);

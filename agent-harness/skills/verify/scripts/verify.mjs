@@ -346,6 +346,17 @@ function checkCi(root, config) {
     if (dependabot === null || !/github-actions/.test(dependabot)) warn(9, '.github/dependabot.yml non aggiorna i pin delle action');
   }
 
+  // The gate on protected files is the code owner review: a missing file, or the placeholder setup writes, leaves
+  // nobody to ask. Each platform reads the first file it finds, in this order.
+  const ownersPlaces = { github: ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS'], gitlab: ['CODEOWNERS', 'docs/CODEOWNERS', '.gitlab/CODEOWNERS'] };
+  for (const [platform, present] of [['github', workflows.length > 0], ['gitlab', gitlab !== null]]) {
+    if (!present) continue;
+    const rel = ownersPlaces[platform].find((r) => isRegularFile(root, r));
+    const rules = rel ? (readText(root, rel) ?? '').split('\n').filter((l) => !/^\s*#/.test(l)) : [];
+    if (!rel) fail(9, `manca CODEOWNERS (${ownersPlaces[platform].join(', ')}): senza, nessuno approva i cambi ai file protetti. /agent-harness:setup 9, poi metti un owner vero`);
+    else if (rules.some((l) => /@OWNER\b/.test(l))) fail(9, `${rel} ha ancora il segnaposto @OWNER: sostituiscilo con una persona o un team`);
+  }
+
   if (gitlab !== null) {
     if (!runsCheck(gitlab)) fail(9, `.gitlab-ci.yml non lancia il check unico (${command})`);
     const lines = gitlab.split('\n');
