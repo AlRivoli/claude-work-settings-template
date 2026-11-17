@@ -20,12 +20,13 @@ Ogni strato chiude un modo preciso in cui l'agente sbaglia. `apply-layer.mjs <N>
 
 - **S1.** Il modello è un punto di partenza: ogni `{{…}}` diventa un fatto del repo. I blocchi «Come leggere il repo» e «Limiti di autonomia» restano.
 - **S2.** Il profilo si deduce da `package.json` e dai file Python; un repo misto li ha entrambi. Restano solo i check sul file degli strumenti che il repo dichiara.
-  - Alcune protezioni la configurazione non le può togliere: `harness.json`, i settings, gli hook, lo stato dell'audit, il revisore, la CI, i `CODEOWNERS`, `.githooks/`, `.git`, ogni `.gitattributes`, ogni `node_modules/` e `.venv/` (anche nei sottoprogetti) e il file del check.
+  - Alcune protezioni la configurazione non le può togliere: `harness.json`, i settings, gli hook, lo stato dell'audit, il revisore, la CI, i `CODEOWNERS`, `.githooks/`, `.git`, ogni `.gitattributes`, ogni `node_modules/` e `.venv/` (anche nei sottoprogetti), il file del check e, alla radice, i moduli con il nome di uno strumento Python del check (`pytest.py`, `ruff.py`, `unittest/__init__.py` e simili).
 - **S3.** I passi si scelgono dalle dipendenze dichiarate. Un passo che non parte rende rosso il check.
   - Output: verde, una riga; rosso, un marcatore `::check::` e l'output per ogni passo fallito, poi il riepilogo.
+  - I passi Python girano come `python -m <strumento>`, che mette la radice del repo in testa a `sys.path`. Prima di ogni passo l'interprete dice da dove verrebbe il modulo: se viene da un file del repo fuori da un venv interno al repo, il passo è rosso senza girare.
 - **S4–S7.** Gli hook sono script Node senza dipendenze, lanciati da un comando fisso in `settings.json`.
   - Valgono dalla sessione successiva di Claude Code.
-  - Limite: S4 non vede le scritture fatte da Bash. Le coprono S6, il pre-commit e la CI.
+  - Limite: S4 e S7 non vedono Bash, né in scrittura né in lettura (`cat .env`). S6, il pre-commit e la CI notano molte modifiche, ma eseguono codice che Bash può riscrivere. Contro un agente che usa Bash le coperture vere sono l'hook globale delle regole, oppure la sandbox di Claude Code con `denyRead` e `denyWrite`, più `CODEOWNERS` con la revisione obbligatoria. `verify` dà FAIL se un file dell'harness non è quello del plugin.
 - **S6.** Dopo `stop.maxAttempts` blocchi l'hook lascia andare e dice all'umano che il check è ROSSO.
   - Lo Stop legge come file non tracciati tutti quelli che i `.gitignore` del progetto non escludono: non conta né `.git/info/exclude` né l'ignore globale di git, che si possono scrivere da Bash per nascondere un test o un file protetto. Per questo S6 aggiunge `.claude/settings.local.json` al `.gitignore` del progetto (Claude Code lo esclude solo dall'ignore globale). Un repo configurato prima di questa modifica deve rilanciare lo strato 6, altrimenti lo Stop si blocca appena esiste `.claude/settings.local.json`.
   - Limite: un `.gitignore` scritto o cambiato dall'agente, anche in una sottocartella, può nascondere file nuovi allo Stop locale. La CI non ne risente: il gate `--base` legge i commit, non i file non tracciati.
@@ -43,16 +44,19 @@ Ogni strato chiude un modo preciso in cui l'agente sbaglia. `apply-layer.mjs <N>
   - Limite: una copia di chiave PEM, KEY o `id_*` conta solo con i suffissi di backup soliti (`.bak`, `.old`, `.orig`, `.backup`, `.save`, `.swp`, `~` finale): con qualsiasi altro suffisso non è coperta. `cache.key.ts` e la chiave pubblica `id_rsa.pub` restano leggibili.
   - Un glob di Grep fa leggere a ripgrep anche i file nascosti e ignorati: l'hook aggiunge in coda le esclusioni dei `.env` e delle chiavi private delle regole `deny` (`allow` dentro il progetto, `ask` fuori) e nega un glob fatto solo di `*`.
   - Limite: una ricerca senza glob non nomina il file, lì decide il `.gitignore`. Due hook che riscrivono la stessa chiamata Grep non hanno un comportamento documentato: l'harness ne registra uno solo.
+  - Limite: `deny` e hook valgono per gli strumenti di Claude Code. `cat .env` da Bash li aggira: lo fermano solo l'hook globale delle regole o la sandbox.
 - **S8.** Lo attiva l'umano con `git config core.hooksPath .githooks`. In un worktree collegato quella configurazione è condivisa: decide l'umano.
 - **S9.**
   - GitHub: action fissate per SHA con la versione in commento, `permissions: contents: read`, nessun segreto; Dependabot aggiorna i pin.
   - GitLab: immagini fissate per digest, con la data accanto al pin, aggiornate a mano. GitLab non ha un Dependabot integrato: per gli aggiornamenti automatici di solito si usa Renovate.
   - Il gate sugli indebolimenti gira contro il merge-base e rifiuta (exit 2) un percorso che differisce da un file protetto solo per maiuscole o per un punto finale.
   - Il job `protected-files` prende script e regole dal ramo base e non esegue codice della PR. È informativo, non un gate: lo definisce il file della CI della PR stessa, che quindi può cambiarlo. Se la PR tocca un file protetto, anche con un commit fatto da Bash, fallisce apposta per indicarlo a chi rivede.
-  - Il gate vero è `CODEOWNERS` più la protezione del ramo con la revisione dei code owner obbligatoria. `CODEOWNERS` elenca i file protetti con il segnaposto `@OWNER`: sostituiscilo con una persona o un team.
+  - Il gate vero è `CODEOWNERS` più la protezione del ramo con la revisione dei code owner obbligatoria. `CODEOWNERS` elenca i file protetti con il segnaposto `@OWNER`: sostituiscilo con una persona o un team. `verify` dà FAIL finché il file manca o una regola ha ancora `@OWNER`.
   - Passo umano, il plugin non può farlo: proteggi il ramo principale e rendi obbligatori il job `check` e la revisione dei code owner. Senza, `CODEOWNERS` non blocca niente.
   - GitHub: non rendere obbligatorio `protected-files`. Resta rosso per tutta la vita di una PR che tocca un file protetto, anche quelle di Dependabot, e bloccherebbe il merge anche dopo il sì.
   - GitLab: l'approvazione dei code owner esiste solo da Premium in su; su GitLab Free non c'è un gate imposto, resta solo la revisione di una persona. Il job ha `allow_failure` con `exit_codes: [1]`: «serve un'approvazione» è un avviso, così «Pipelines must succeed» non blocca il merge, mentre «non posso giudicare» (exit 2) resta rosso.
   - Da valutare, non verificato: i ruleset di GitHub con «require workflows» e, su GitLab, le pipeline execution policy o le pipeline di compliance possono imporre un job che la PR non può cambiare.
 - **S10.** `/adversarial-review` lancia prima il passo deterministico, poi un subagent che ha solo Read, Grep e Glob.
+  - Il comando preapprova solo `weakening.mjs` e `git rev-parse`, mai `git diff`: il diff sotto esame potrebbe chiedere `git diff --output=<file>`, che scrive dove vuole. Il diff per il revisore lo stampa `weakening.mjs --print-diff <base>`.
+  - Ogni riga aggiunta a un `.gitignore`, `.ignore` o `.rgignore` è un indebolimento medio: ruff e prettier saltano quello che nominano. Vale anche per un file di ignore nuovo che ignora sé stesso in una cartella con file tracciati. `.git/info/exclude` non è nel diff: lì il limite resta.
 - **S11.** La procedura è `/agent-harness:learn`.
