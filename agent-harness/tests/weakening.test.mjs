@@ -628,6 +628,33 @@ test('weakening --base: an empty root pytest.py committed on the branch is found
   assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file}:${f.line}`), ['pytest.py:1']);
 });
 
+// ruff (respect-gitignore) and prettier 3 skip what .gitignore names, and an ignored new file leaves the Stop's scan.
+test('weakening: every added rule in a .gitignore, .ignore or .rgignore is found; blank and comment lines are not', () => {
+  const ignored = 'media file nascosto a git e agli strumenti che leggono i file di ignore (ruff, prettier): il check può non vederlo';
+  for (const file of ['.gitignore', 'packages/a/.gitignore', '.ignore', 'src/.rgignore', 'tests/.GITIGNORE']) {
+    assert.deepEqual(reasons(diff(file, ['+tests/', '+', '+# why', '+!keep.py'], 3)), [`${file}:3 ${ignored}`, `${file}:6 ${ignored}`], file);
+  }
+  assert.deepEqual(reasons(diff('.gitignore', ['-tests/'])), [], 'a removed rule shows more, not less');
+  assert.deepEqual(reasons(diff('docs/gitignore.md', ['+tests/'])), []);
+});
+
+test('weakening: adding tests/ to .gitignore is found, and the CLI exits 1', (t) => {
+  const repo = makeRepo(t, { files: { '.gitignore': 'node_modules/\n', 'tests/test_a.py': 'def test_a():\n    assert True\n' } });
+  write(repo, '.gitignore', 'node_modules/\ntests/\n');
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line} ${f.severity}`), ['.gitignore:2 media']);
+  const cli = spawnSync(process.execPath, [path.join(repo, '.claude', 'hooks', 'weakening.mjs')], { cwd: repo, encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(cli.status, 1, cli.stdout + cli.stderr);
+});
+
+test('weakening: a new ignore file that ignores itself is found where it hides tracked files, not in a tool cache', (t) => {
+  const repo = makeRepo(t, { files: { 'tests/test_a.py': 'def test_a():\n    assert True\n' } });
+  write(repo, 'tests/.gitignore', '*\n');
+  write(repo, '.pytest_cache/.gitignore', '# Created by pytest automatically.\n*\n');
+  write(repo, '.pytest_cache/v/cache/nodeids', '[]\n');
+  write(repo, 'build/.gitignore', '*\n');
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line}`), ['tests/.gitignore:1']);
+});
+
 // ------------------------------------------------------------------------------- committed protected files (CI)
 
 const commitAll = (repo, message) => {

@@ -365,6 +365,14 @@ test('stop: an added skip marker blocks even with a green check', (t) => {
   assert.match(r.stderr, /non annullare modifiche che non hai fatto tu/);
 });
 
+test('stop: a rule added to .gitignore blocks, so tests cannot leave ruff, prettier or the scan in silence', (t) => {
+  const repo = makeRepo(t, { files: { '.gitignore': 'node_modules/\n' } });
+  write(repo, '.gitignore', 'node_modules/\nsrc/\n');
+  const r = stop(repo);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /\.gitignore:2 · media/);
+});
+
 test('stop: an audit report that quotes a marker does not block', (t) => {
   const repo = makeRepo(t);
   write(repo, 'AI-READINESS.md', `- [ ] 20. Test veri\n  - Prova: src/a.test.ts usa ${'it'}.only\n`);

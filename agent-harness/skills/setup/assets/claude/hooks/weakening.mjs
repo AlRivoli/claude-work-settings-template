@@ -73,6 +73,10 @@ const CONFIG_KEY = { severity: 'alta', reason: SELECTION, re: new RegExp(`^\\s*[
 // Keys that switch a lint, type or coverage rule off (extend-ignore, ignore_errors, per-file-ignores). Not in
 // package.json, where "ignore" is also the name of a common dependency. "pkg-ignore==1.0" is a requirement, not a key.
 const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: /^\s*["']?(?=[a-z_])[\w.-]*ignore[\w.-]*["']?\s*[:=](?!=)/i };
+// ruff (respect-gitignore) and prettier 3 skip what these files name, and git hides an ignored new file from the
+// Stop's scan: any rule added here can take files out of the check.
+const IGNORE_FILE = /(?:^|\/)\.(?:gitignore|ignore|rgignore)$/i;
+const IGNORE_REASON = 'file nascosto a git e agli strumenti che leggono i file di ignore (ruff, prettier): il check può non vederlo';
 const SHADOW_REASON = 'modulo Python alla radice che prende il posto di uno strumento del check';
 const ASSERTION = /\bassert\w*\s*[.(]|\bassert\s|\bexpect\s*\(|\.should\b|\bpytest\.raises\b/;
 // What a JS file brings in from node:assert, assert or assert/strict, read over a whole text so an import broken over
@@ -330,7 +334,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
       const kind = TEST_CONFIG.find((c) => c.re.test(file))?.kind;
       stats = skip ? null : {
         file, deleted: newName === null, before: oldName !== null, lossName: TEST_FILE.test(file), removed: [], added: [], context: [], thresholds: new Map(),
-        configFile: THRESHOLD_FILE.test(file), kind,
+        configFile: THRESHOLD_FILE.test(file), kind, ignoreFile: IGNORE_FILE.test(file),
       };
       // A file with no "---" line is new (an untracked file has none either).
       if (kind && !skip) configs.push({ file, kind, root: kind === 'json' ? 'jest' : 'tool.pytest', line: 1, before: oldName !== null, after: newName !== null, hunks: 0 });
@@ -356,6 +360,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
         const [severity, reason] = key.split('\0');
         findings.push({ file, line, severity, reason });
       }
+      if (stats.ignoreFile && text.trim() !== '' && !text.startsWith('#')) findings.push({ file, line, severity: 'media', reason: IGNORE_REASON });
       stats.added.push(text);
       const t = stats.configFile && text.match(THRESHOLD);
       if (t && stats.thresholds.has(t[1].toLowerCase()) && Number(t[2]) < stats.thresholds.get(t[1].toLowerCase())) {
@@ -390,7 +395,7 @@ function untrackedAsDiff(root, deadline) {
   if (r.status !== 0) throw new Error('git ls-files failed');
   let diff = '';
   const tooLarge = [];
-  for (const rel of r.output.split('\0').filter(Boolean)) {
+  for (const rel of [...r.output.split('\0').filter(Boolean), ...ignoredIgnoreFiles(root, deadline)]) {
     const file = path.join(root, rel);
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!stat?.isFile()) continue;
@@ -402,6 +407,28 @@ function untrackedAsDiff(root, deadline) {
     diff += `diff --git a/${rel} b/${rel}\n+++ b/${rel}\n@@ -0,0 +1 @@\n${text.split(/\r?\n/).map((l) => `+${l}`).join('\n')}\n`;
   }
   return { diff, tooLarge };
+}
+
+/**
+ * New ignore files that git itself ignores, in folders that hold tracked files: "tests/.gitignore" with "*" hides
+ * itself from the untracked scan and takes tests/ out of ruff and prettier. Tool caches (.pytest_cache, .ruff_cache)
+ * ignore themselves too, but hold nothing tracked. --directory reports a wholly ignored folder (node_modules) as one
+ * entry instead of walking it. Time O(ignored entries + tracked files), the second only when a candidate exists.
+ */
+function ignoredIgnoreFiles(root, deadline) {
+  // Ignored by the project's .gitignore files only, like the untracked scan (UNTRACKED): a file that only
+  // core.excludesFile or .git/info/exclude ignores is read as untracked there.
+  const r = git(root, [...UNTRACKED.config, 'ls-files', '--others', '--ignored', '--exclude-per-directory=.gitignore', '--directory', '-z'], deadline);
+  if (r.status !== 0) throw new Error('git ls-files failed');
+  const candidates = r.output.split('\0').filter((rel) => rel && !rel.endsWith('/') && IGNORE_FILE.test(rel));
+  if (candidates.length === 0) return [];
+  const tracked = git(root, ['ls-files', '-z'], deadline);
+  if (tracked.status !== 0) throw new Error('git ls-files failed');
+  const folders = new Set(['.']);
+  for (const rel of tracked.output.split('\0').filter(Boolean)) {
+    for (let dir = path.posix.dirname(rel); !folders.has(dir); dir = path.posix.dirname(dir)) folders.add(dir);
+  }
+  return candidates.filter((rel) => folders.has(path.posix.dirname(rel)));
 }
 
 /** A file as committed in `rev`, raw (no textconv, no filters), or null when git cannot give it. */
