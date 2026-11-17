@@ -56,6 +56,12 @@ const ADDED = [
   ['setup.cfg', `${'python_classes'} = Smoke`],
   ['jest.config.js', `  ${'testMatch'}: ['**/smoke/**'],`],
   ['jest.config.js', `  ${'roots'}: ['<rootDir>/smoke'],`],
+  // The same options on continuation lines and next to pytest in a workflow.
+  ['pytest.ini', `    --${'setup-plan'}`],
+  ['setup.cfg', `    --${'setup-only'}`],
+  ['tox.ini', `    --${'co'}`],
+  ['pyproject.toml', `addopts = ["--${'fixtures'}"]`],
+  ['.github/workflows/ci.yml', `      - run: python -m pytest --${'co'}`],
 ];
 for (const [file, line] of ADDED) {
   test(`weakening: an added "${line.trim().slice(0, 40)}" is found`, () => {
@@ -263,8 +269,8 @@ test('weakening: ordinary dependency and command lines in package.json, pyprojec
     'package.json': ['+    "ignore": "^5.3.0",', '+    "eslint-plugin-ignore-x": "1.0.0",', '+    "test": "vitest run",', '+    "serve": "python -m http.server"',
       '+    "lint": "eslint . --ignore-path .gitignore",', '+    "ci": "npm ci --ignore-scripts",', '+    "release": "git commit -m release",', '+    "health": "curl -k https://example.invalid"'],
     'pyproject.toml': ['+dependencies = ["requests>=2.31", "pathspec"]', '+    "ignore-me==1.0",', '+    "gitignore-parser~=0.1",', '+[tool.pytest.ini_options]'],
-    'tox.ini': ['+commands = python -m pytest', '+deps = -rrequirements.txt', '+    python3 -m pytest {posargs}', '+commands = coverage run -m pytest', '+    py -3 -m pytest', '+    pip install --ignore-installed x'],
-    'setup.cfg': ['+install_requires = requests', '+    pathspec'],
+    'tox.ini': ['+commands = python --version', '+    pytest --cov=src --cov-report=term-missing --color=yes', '+commands = python -m pytest', '+deps = -rrequirements.txt', '+    python3 -m pytest {posargs}', '+commands = coverage run -m pytest', '+    py -3 -m pytest', '+    pip install --ignore-installed x'],
+    'setup.cfg': ['+install_requires = requests', '+    pathspec', '+addopts = --cov=src --color=yes', '+    --cov-report=xml'],
   };
   for (const [file, added] of Object.entries(lines)) assert.deepEqual(reasons(diff(file, added)), [], file);
 });

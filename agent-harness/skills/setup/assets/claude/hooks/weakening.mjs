@@ -55,20 +55,23 @@ const ADDED = [
     severity: 'alta',
     reason: 'test tolti dalla raccolta o dalla selezione',
     // -k, -m and --ignore only next to pytest or addopts: elsewhere (curl -k, python -m) they mean something else.
-    re: /--deselect\b|\bcollect_ignore(?:_glob)?\b|\b(?:pytest|py\.test|addopts)\b.*(?:^|[\s"'[,=])(?:-[km]|--ignore(?:-glob)?(?![\w-]))/,
+    // The same for -h, -V, --help and --version, and for the options that make pytest collect or list instead of
+    // running, so a workflow line "python -m pytest --co" is caught too.
+    re: /--deselect\b|\bcollect_ignore(?:_glob)?\b|\b(?:pytest|py\.test|addopts)\b.*(?:^|[\s"'[,=])(?:-[km]|-p\s*no:|(?:--ignore(?:-glob)?|-[hV]|--help|--version|--co|--collect-only|--setup-(?:only|plan)|--fixtures(?:-per-test)?|--markers)(?![\w-]))/,
   },
 ];
 // In a test-runner or tool configuration file (THRESHOLD_FILE), on any added line, continuation lines included.
 const SELECTION = 'test tolti dalla raccolta o dalla selezione';
-// An option that narrows the run, or that makes the runner collect, list or print instead of running the tests
-// (--co, --setup-plan, --version, -p no:python). Not "-m <module>" ("python -m pytest", "coverage run -m pytest",
+// An option that narrows the run, or that makes the runner collect or list instead of running the tests (--co,
+// --setup-plan, -p no:python). Not --version, -h or --help, which every tool takes (tox.ini: "commands = python
+// --version"): those count only next to pytest or addopts, in the rule above. Not "-m <module>" ("python -m pytest", "coverage run -m pytest",
 // "py -3 -m pip"), which runs a module, nor longer options that only start the same (--ignore-path, --ignore-scripts).
 // Not used in package.json, where scripts run every kind of tool; a pytest command there is still caught by the rule
 // above.
 const CONFIG_OPTION = {
   severity: 'alta',
   reason: SELECTION,
-  re: /(?:^|[\s"'[,=])(?:-k|-m(?!\s*(?:pytest|py\.test|unittest|coverage|pip|mypy|ruff|black|flake8|pylint|tox|nox|build|venv|http)\b)|--ignore(?:-glob)?(?![\w-])|--deselect\b|--co(?![\w-])|--collect-only\b|--setup-(?:only|plan)\b|--version\b|-h(?![\w-])|--help\b|--fixtures\b|--markers\b|-p\s*no:)(?<!\bpy(?:thon[\d.]*)?\s+-m)/,
+  re: /(?:^|[\s"'[,=])(?:-k|-m(?!\s*(?:pytest|py\.test|unittest|coverage|pip|mypy|ruff|black|flake8|pylint|tox|nox|build|venv|http)\b)|--ignore(?:-glob)?(?![\w-])|--deselect\b|--co(?![\w-])|--collect-only\b|--setup-(?:only|plan)\b|--fixtures\b|--markers\b|-p\s*no:)(?<!\bpy(?:thon[\d.]*)?\s+-m)/,
 };
 // Keys that choose where tests are collected and which files, classes or functions are tests.
 const SELECTION_KEYS = 'testpaths|norecursedirs|\\w*PathIgnorePatterns|ignorePatterns|python_(?:files|classes|functions)|testMatch|testRegex|roots|passWithNoTests';
