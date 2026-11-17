@@ -379,6 +379,7 @@ const PLUGIN_ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
 // disk and Bash can rewrite them: the guard does not see Bash, and a rewritten stop-check.mjs judges itself.
 const OWNED_FILES = [
   ['.claude/hooks/lib.mjs', 'claude/hooks/lib.mjs', [2]],
+  ['.claude/hooks/py-shadow.py', 'claude/hooks/py-shadow.py', [3]],
   ['.claude/hooks/guard.mjs', 'claude/hooks/guard.mjs', [4, 7]],
   ['.claude/hooks/file-check.mjs', 'claude/hooks/file-check.mjs', [5]],
   ['.claude/hooks/stop-check.mjs', 'claude/hooks/stop-check.mjs', [6]],

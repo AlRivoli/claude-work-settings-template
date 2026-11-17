@@ -380,10 +380,11 @@ export const GREP_SECRET_EXCLUDES = (() => {
 })();
 
 // `python -m <tool>` puts the repo root first on sys.path, so a root module or package named like a tool of the check
-// (or like `py`, which pytest imports) runs in its place: one `sys.exit(0)` and the step is green. Every importable
-// form: source, bytecode, extension module, and the two files that make a folder runnable as a package.
-// ponytail: only the tools themselves; a root module named like one of their dependencies (pluggy.py) is not listed.
-const PY_SHADOW_NAMES = '{pytest,py,unittest,ruff,mypy,pyright,vulture,coverage}';
+// (or like the modules pytest always imports: _pytest, py, pluggy, iniconfig) runs in its place: one `sys.exit(0)`
+// and the step is green. Every importable form: source, bytecode, extension module, and the two files that make a
+// folder runnable as a package. Standard library and other installed names are left to the check's own probe
+// (py-shadow.py): listed here they would deny ordinary project files such as test.py, types.py or code.py.
+const PY_SHADOW_NAMES = '{pytest,_pytest,py,pluggy,iniconfig,unittest,ruff,mypy,pyright,vulture,coverage}';
 export const PY_SHADOW_GLOBS = [`${PY_SHADOW_NAMES}.{py,pyw,pyc}`, `${PY_SHADOW_NAMES}.*{pyd,so}`, `${PY_SHADOW_NAMES}/{__init__,__main__}.*`];
 const PY_SHADOW_REASON = 'Alla radice del repo questo nome ombreggia uno strumento Python del check: `python -m` lo eseguirebbe al suo posto. Dai al modulo un altro nome o spostalo in una cartella.';
 

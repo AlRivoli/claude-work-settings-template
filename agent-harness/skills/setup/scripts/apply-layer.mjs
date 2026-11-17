@@ -307,11 +307,14 @@ function plan(layer, ctx) {
       return [keep('.claude/harness.json', () => `${JSON.stringify(buildConfig(ctx.facts, chooseProfiles(ctx.facts, ctx.profile), chooseCi(ctx.facts, ctx.ci)), null, 2)}\n`), LIB];
     case 3: {
       const config = needConfig(ctx);
-      return [keep(config.check.file, () => {
+      const files = [keep(config.check.file, () => {
         const { steps, notes } = buildSteps(ctx.facts, config.profiles);
         ctx.notes.push(...notes.map((n) => `check: ${n}`));
         return checkFile(config, steps);
       }), LIB];
+      // The Python steps ask this probe which repo files would run in place of a module.
+      if (config.profiles.includes('python')) files.push(owned('.claude/hooks/py-shadow.py', 'claude/hooks/py-shadow.py'));
+      return files;
     }
     case 4:
       needConfig(ctx);

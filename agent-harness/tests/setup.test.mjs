@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { canonical, globMatch, protectionRules, validateConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { LAYERS, denyRules, mergeSettings, SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
 import { scanDiff } from '../skills/setup/assets/claude/hooks/weakening.mjs';
@@ -48,6 +49,7 @@ test('setup: every layer is one staged change; a second run changes nothing', (t
   assert.deepEqual(config.ci, ['github']);
   assert.deepEqual(config.fileChecks.map((c) => c.name), ['format', 'lint'], 'biome is not declared: no biome check');
   const check = fs.readFileSync(path.join(repo, 'scripts', 'check.mjs'), 'utf8');
+  assert.ok(!fs.existsSync(path.join(repo, '.claude', 'hooks', 'py-shadow.py')), 'no Python probe in a Node-only repo');
   for (const step of ['"format"', '"lint"', '"types"', '"test"']) assert.ok(check.includes(step), step);
   assert.match(git(repo, 'ls-files', '-s', '.githooks/pre-commit').stdout, /^100755 /, 'pre-commit must be executable');
   const workflow = fs.readFileSync(path.join(repo, '.github', 'workflows', 'harness.yml'), 'utf8');
@@ -151,6 +153,7 @@ test('setup: a Python-only repo gets check.py and never a Node command', (t) => 
   assert.deepEqual(config.fileChecks.map((c) => c.name), ['lint', 'format', 'mypy']);
   const check = fs.readFileSync(path.join(repo, 'scripts', 'check.py'), 'utf8');
   assert.ok(check.includes('["test",["pytest","-q"]]'), 'pytest step');
+  assert.ok(fs.existsSync(path.join(repo, '.claude', 'hooks', 'py-shadow.py')), 'the shadow probe comes with a Python check');
   assert.equal(apply(repo, 9).status, 0);
   const ci = fs.readFileSync(path.join(repo, '.gitlab-ci.yml'), 'utf8');
   assert.match(ci, /image: python:3\.12-slim-bookworm@sha256:[0-9a-f]{64}/);
@@ -185,6 +188,7 @@ function checkRepo(t, kind) {
   const repo = tempDir(t);
   fs.mkdirSync(path.join(repo, '.claude', 'hooks'), { recursive: true });
   fs.copyFileSync(path.join(ASSETS, 'claude', 'hooks', 'lib.mjs'), path.join(repo, '.claude', 'hooks', 'lib.mjs'));
+  fs.copyFileSync(path.join(ASSETS, 'claude', 'hooks', 'py-shadow.py'), path.join(repo, '.claude', 'hooks', 'py-shadow.py'));
   if (kind === 'py') {
     write(repo, 'scripts/check.py', fs.readFileSync(path.join(ASSETS, 'scripts', 'check.py'), 'utf8').replace('STEPS = []  # @steps', 'STEPS = [["test", ["unittest", "discover", "-s", "tests", "-q"]]]  # @steps'));
   } else {
@@ -237,6 +241,123 @@ for (const kind of ['py', 'mjs']) {
       : runCheck(repo, kind);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(r.stdout.trim(), '::check:: VERDE · 1 passi');
+  });
+}
+
+test('py-shadow: without sys.stdlib_module_names (Python < 3.10) the standard library is read from its folders', { skip: !PYTHON && 'no Python on PATH' }, (t) => {
+  const repo = checkRepo(t, 'py');
+  write(repo, 'argparse.py', SHADOW);
+  const probe = path.join(repo, '.claude', 'hooks', 'py-shadow.py');
+  const code = 'import runpy, sys; del sys.stdlib_module_names; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")';
+  const r = spawnSync(PYTHON, ['-I', '-c', code, probe, repo, 'unittest'], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.match(r.stdout, /modulo argparse ombreggiato da un file del repo: argparse\.py \(libreria standard\)/);
+});
+
+// A root module named like anything the tool imports after start-up runs in its place too: a module of the standard
+// library (argparse), or a dependency installed in site-packages (pytest imports pluggy and iniconfig).
+const GREEN_TEST = 'import unittest\n\nimport harnessdemoapp\n\nclass T(unittest.TestCase):\n    def test_green(self):\n        self.assertEqual(harnessdemoapp.VALUE, 1)\n';
+
+/** A venv without pip in the repo, with its python and its site-packages folder; null when venv is not available. */
+function venvIn(repo) {
+  const made = spawnSync(PYTHON, ['-m', 'venv', '--without-pip', path.join(repo, '.venv')], { encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (made.status !== 0) return null;
+  const python = path.join(repo, '.venv', WIN ? 'Scripts' : 'bin', WIN ? 'python.exe' : 'python');
+  const site = spawnSync(python, ['-I', '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'], { encoding: 'utf8', timeout: 60_000 }).stdout.trim();
+  return { python, site };
+}
+
+function setStep(repo, kind, module, args = []) {
+  if (kind === 'py') {
+    write(repo, 'scripts/check.py', fs.readFileSync(path.join(repo, 'scripts', 'check.py'), 'utf8').replace(/STEPS = .*# @steps/, `STEPS = [["test", ${JSON.stringify([module, ...args])}]]  # @steps`));
+  } else {
+    write(repo, 'scripts/check.mjs', fs.readFileSync(path.join(repo, 'scripts', 'check.mjs'), 'utf8').replace(/\/\* @steps \*\/ \[.*\];/, `/* @steps */ [{ "name": "py-test", "argv": ${JSON.stringify(['python', '-m', module, ...args])} }];`));
+  }
+}
+
+const runWith = (repo, kind, venv) => (kind === 'py' && venv
+  ? spawnSync(venv.python, ['-I', path.join(repo, 'scripts', 'check.py')], { cwd: repo, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] })
+  : runCheck(repo, kind));
+
+/** The project as a package with a name of its own, a green test that imports it, and the usual root files. */
+function projectRepo(t, kind) {
+  const repo = checkRepo(t, kind);
+  write(repo, 'harnessdemoapp/__init__.py', 'VALUE = 1\n');
+  write(repo, 'tests/__init__.py', '');
+  write(repo, 'tests/test_a.py', GREEN_TEST);
+  for (const rel of ['setup.py', 'conftest.py', 'noxfile.py', 'manage.py']) write(repo, rel, '');
+  return repo;
+}
+
+/** A dist-info for the project in site-packages, recording where it was installed from. */
+function installRecord(site, from, { editable }) {
+  const info = path.join(site, 'harnessdemoapp-1.0.dist-info');
+  fs.mkdirSync(info, { recursive: true });
+  fs.writeFileSync(path.join(info, 'METADATA'), 'Metadata-Version: 2.1\nName: harnessdemoapp\nVersion: 1.0\n');
+  fs.writeFileSync(path.join(info, 'top_level.txt'), 'harnessdemoapp\n');
+  fs.writeFileSync(path.join(info, 'direct_url.json'), JSON.stringify({ url: pathToFileURL(from).href, dir_info: editable ? { editable: true } : {} }));
+}
+
+for (const kind of ['py', 'mjs']) {
+  test(`check.${kind}: a root module named like a standard library module the tool imports makes the step red`, { skip: !PYTHON && 'no Python on PATH' }, (t) => {
+    const repo = checkRepo(t, kind);
+    write(repo, 'argparse.py', SHADOW);
+    const r = runCheck(repo, kind);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /::check:: (?:py-)?test ROSSO \(modulo argparse ombreggiato da un file del repo: argparse\.py \(libreria standard\)\)/);
+  });
+
+  test(`check.${kind}: a root module named like an installed dependency of the tool (pluggy, iniconfig) makes the step red`, { skip: !PYTHON && 'no Python on PATH' }, (t) => {
+    const repo = checkRepo(t, kind);
+    const venv = venvIn(repo);
+    if (!venv) return t.skip('cannot create a venv here');
+    // A stand-in for pytest: it imports its dependencies, then fails like a red test run.
+    for (const [rel, text] of [['pytest/__init__.py', ''], ['pytest/__main__.py', 'import sys\nimport iniconfig\nimport pluggy\nsys.exit(1)\n'], ['pluggy.py', ''], ['iniconfig/__init__.py', '']]) write(venv.site, rel, text);
+    setStep(repo, kind, 'pytest', ['-q']);
+    assert.match(runWith(repo, kind, venv).stdout, /::check:: (?:py-)?test ROSSO \(exit 1\)/, 'without a shadow the tool runs');
+    for (const [rel, name] of [['pluggy.py', 'pluggy'], ['iniconfig/__init__.py', 'iniconfig']]) {
+      write(repo, rel, SHADOW);
+      const r = runWith(repo, kind, venv);
+      assert.equal(r.status, 1, `${rel}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stdout, new RegExp(`ROSSO \\(modulo ${name} ombreggiato da un file del repo: ${name}(?:\\.py)? \\(pacchetto installato\\)\\)`), r.stdout);
+      fs.rmSync(path.join(repo, rel.split('/')[0]), { recursive: true });
+    }
+  });
+
+  test(`check.${kind}: a project package with a name of its own and the usual root files stay green`, { skip: !PYTHON && 'no Python on PATH' }, (t) => {
+    const repo = projectRepo(t, kind);
+    const venv = venvIn(repo);
+    if (!venv) return t.skip('cannot create a venv here');
+    const r = runWith(repo, kind, venv);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.stdout.trim(), '::check:: VERDE · 1 passi');
+  });
+
+  test(`check.${kind}: the project installed from this repo, editable or not, is not a shadow; the same name installed from elsewhere is`, { skip: !PYTHON && 'no Python on PATH' }, (t) => {
+    const repo = projectRepo(t, kind);
+    const venv = venvIn(repo);
+    if (!venv) return t.skip('cannot create a venv here');
+    // Editable: a .pth that puts the repo on sys.path, as pip, uv and setuptools write it.
+    fs.writeFileSync(path.join(venv.site, '__editable__.harnessdemoapp-1.0.pth'), `${repo}\n`);
+    installRecord(venv.site, repo, { editable: true });
+    assert.equal(runWith(repo, kind, venv).status, 0, 'editable install');
+    // Not editable: a copy in site-packages, recorded as installed from this repo.
+    fs.rmSync(path.join(venv.site, '__editable__.harnessdemoapp-1.0.pth'));
+    write(venv.site, 'harnessdemoapp/__init__.py', 'VALUE = 1\n');
+    installRecord(venv.site, repo, { editable: false });
+    const copy = runWith(repo, kind, venv);
+    assert.equal(copy.status, 0, copy.stdout + copy.stderr);
+    // The same name from another source is a different module: the root package takes its place.
+    installRecord(venv.site, tempDir(t), { editable: false });
+    assert.match(runWith(repo, kind, venv).stdout, /modulo harnessdemoapp ombreggiato da un file del repo: harnessdemoapp \(pacchetto installato\)/);
+  });
+
+  test(`check.${kind}: without the shadow probe of the harness every "-m" step is red`, { skip: !PYTHON && 'no Python on PATH' }, (t) => {
+    const repo = checkRepo(t, kind);
+    fs.rmSync(path.join(repo, '.claude', 'hooks', 'py-shadow.py'));
+    const r = runCheck(repo, kind);
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /ROSSO \(manca \.claude\/hooks\/py-shadow\.py/);
   });
 }
 

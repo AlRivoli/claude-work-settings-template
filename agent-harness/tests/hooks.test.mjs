@@ -37,7 +37,7 @@ test('guard: every built-in protection denies a write, with the reason', (t) => 
 test('guard: a root module or package that would shadow a Python tool of the check is protected; ordinary files are not', (t) => {
   const repo = makeRepo(t);
   const shadows = ['pytest.py', 'PyTest.py', 'unittest.py', 'ruff.py', 'mypy.py', 'pyright.py', 'vulture.py', 'coverage.py', 'py.py', 'pytest.pyw', 'pytest.pyc',
-    'pytest.pyd', 'pytest.cp312-win_amd64.pyd', 'mypy.cpython-312-x86_64-linux-gnu.so', 'pytest/__init__.py', 'pytest/__main__.py', 'coverage/__init__.py', 'unittest/__main__.pyc'];
+    'pytest.pyd', 'pytest.cp312-win_amd64.pyd', 'mypy.cpython-312-x86_64-linux-gnu.so', 'pytest/__init__.py', 'pytest/__main__.py', 'coverage/__init__.py', 'unittest/__main__.pyc', 'pluggy.py', 'iniconfig/__init__.py', '_pytest/__init__.py'];
   for (const file of shadows) {
     const r = runHook(repo, 'guard.mjs', write$('Write', file));
     assert.ok(denied(r), `${file} was allowed: ${r.status} ${r.stderr}`);
