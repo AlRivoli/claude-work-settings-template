@@ -455,6 +455,19 @@ test('stop: in a repo set up by the harness, Claude Code local settings ignored 
   assert.ok(silent(stop(repo)), stop(repo).stderr);
 });
 
+test('stop: core.worktree pointing at a clean copy hides neither an ignored hook file nor a self-ignoring .gitignore', (t) => {
+  const repo = makeRepo(t, { files: { '.gitignore': '*.bak\n', 'tests/test_a.py': 'def test_a():\n    assert True\n' } });
+  const clean = tempDir(t);
+  write(clean, '.gitignore', '*.bak\n');
+  write(repo, '.claude/hooks/lib.mjs.bak', 'x\n');
+  write(repo, 'tests/.gitignore', '*\n');
+  assert.equal(git(repo, 'config', 'core.worktree', clean).status, 0);
+  const r = stop(repo);
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /ignorati da git[\s\S]*\.claude\/hooks\/lib\.mjs\.bak/);
+  assert.match(r.stderr, /tests\/\.gitignore:1 · media/);
+});
+
 test('stop: the unattended skip needs both the config flag and the variable, and is announced', (t) => {
   const red = { FAKE_CHECK: 'red', HARNESS_NO_STOP_CHECK: '1' };
   const onlyVariable = makeRepo(t);
