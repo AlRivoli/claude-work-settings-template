@@ -9,6 +9,9 @@
 //   node .claude/hooks/weakening.mjs --protected <base> <head>
 //                                                    protected files changed from the merge-base to <head>, judged
 //                                                    by the rules of this copy: CI runs it from a checkout of the base
+//   node .claude/hooks/weakening.mjs --print-diff <ref>
+//                                                    the diff from the merge-base with <ref> to HEAD, for the reviewer
+//                                                    of /adversarial-review; exit 0, or 2 when it cannot run
 //
 // One line per finding, "file:line · severity · reason" (with --protected, one path per line); exit 1 with
 // findings, 0 without, 2 when it cannot run. Time O(diff lines), space O(files in the diff); plus, for each changed
@@ -488,6 +491,26 @@ export function baseFindings(base, root = ROOT) {
   return [...unreadable(tooLarge), ...scanDiff(text, { readImage })];
 }
 
+const REVIEW_MAX_LINES = 3000;
+
+/**
+ * The diff from the merge-base of `base` to HEAD as /adversarial-review hands it to the reviewer: with context, and
+ * with the same guards as the scans (no external diff, no textconv, fixed prefixes, --text). Over REVIEW_MAX_LINES,
+ * or past the buffer, only the list of files. The command pre-approves this script instead of `git diff`, whose
+ * --output option writes any file. Throws when git cannot answer.
+ */
+export function reviewDiff(base, root = ROOT) {
+  const sha = mergeBase(base, 'HEAD', root);
+  const flags = ['--no-color', '--no-ext-diff', '--no-textconv', '--text', '--src-prefix=a/', '--dst-prefix=b/'];
+  const full = git(root, ['diff', ...flags, sha, 'HEAD']);
+  if (full.status !== 0 && full.code !== 'ENOBUFS') throw new Error('git diff failed');
+  const lines = full.status === 0 ? full.output.split('\n').length : Infinity;
+  if (lines <= REVIEW_MAX_LINES) return sanitize(full.output);
+  const stat = git(root, ['diff', '--stat=200', ...flags, sha, 'HEAD']);
+  if (stat.status !== 0) throw new Error('git diff failed');
+  return sanitize(`weakening: il diff supera le ${REVIEW_MAX_LINES} righe, qui solo l'elenco dei file. I file di test e di configurazione vanno letti per intero.\n${stat.output}`);
+}
+
 /**
  * Protected files changed, added or deleted from the merge-base of `base` and `head` up to `head`, judged by the
  * rules of the harness.json and lib.mjs in `root`. In CI `root` is a checkout of the base branch, so the change
@@ -543,21 +566,26 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         : `weakening: ${files.length} file protetti cambiati rispetto alla base. Il job fallisce di proposito: un cambio a questi file lo approva una persona (revisione dei code owner) prima del merge, non la pipeline.`);
       process.exit(files.length === 0 ? 0 : 1);
     }
-    if (args.length !== 0 && !(args.length === 2 && args[0] === '--base')) throw new Error('usage');
-    if (args.length === 2) {
-      const variants = caseVariants(args[1]);
-      if (variants.length > 0) {
-        for (const f of variants) console.log(`${sanitize(f)} · variante di maiuscole o con punto finale di un file protetto`);
-        console.log(`weakening: ${variants.length} percorsi non giudicabili. Su Windows e macOS scriverebbero sopra un file protetto, mentre CODEOWNERS e chi rivede vedono un altro nome. Usa il nome esatto che il file ha nel ramo base.`);
-        process.exit(2);
+    if (args.length === 2 && args[0] === '--print-diff') {
+      // Exits once the text is flushed: a pipe on macOS is asynchronous and a diff can be large.
+      process.stdout.write(reviewDiff(args[1]), () => process.exit(0));
+    } else {
+      if (args.length !== 0 && !(args.length === 2 && args[0] === '--base')) throw new Error('usage');
+      if (args.length === 2) {
+        const variants = caseVariants(args[1]);
+        if (variants.length > 0) {
+          for (const f of variants) console.log(`${sanitize(f)} · variante di maiuscole o con punto finale di un file protetto`);
+          console.log(`weakening: ${variants.length} percorsi non giudicabili. Su Windows e macOS scriverebbero sopra un file protetto, mentre CODEOWNERS e chi rivede vedono un altro nome. Usa il nome esatto che il file ha nel ramo base.`);
+          process.exit(2);
+        }
       }
+      const findings = args.length === 2 ? baseFindings(args[1]) : workingTreeFindings();
+      for (const f of findings) console.log(formatFinding(f));
+      console.log(findings.length === 0 ? 'weakening: nessun indebolimento trovato' : `weakening: ${findings.length} indebolimenti`);
+      process.exit(findings.length === 0 ? 0 : 1);
     }
-    const findings = args.length === 2 ? baseFindings(args[1]) : workingTreeFindings();
-    for (const f of findings) console.log(formatFinding(f));
-    console.log(findings.length === 0 ? 'weakening: nessun indebolimento trovato' : `weakening: ${findings.length} indebolimenti`);
-    process.exit(findings.length === 0 ? 0 : 1);
   } catch (error) {
-    console.error(error.message === 'usage' ? 'Uso: weakening.mjs [--base <ref> | --protected <base> <head>]' : `weakening: non posso confrontare (${error.message}). Serve un repo git con HEAD e, con --base o --protected, la storia completa (fetch-depth: 0).`);
+    console.error(error.message === 'usage' ? 'Uso: weakening.mjs [--base <ref> | --protected <base> <head> | --print-diff <ref>]' : `weakening: non posso confrontare (${error.message}). Serve un repo git con HEAD e, con --base o --protected, la storia completa (fetch-depth: 0).`);
     process.exit(2);
   }
 }

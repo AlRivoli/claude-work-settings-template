@@ -302,6 +302,47 @@ test('weakening: a base that looks like an option is refused', (t) => {
   assert.equal(cli.status, 2);
 });
 
+// /adversarial-review reads the diff only through this fixed mode: no option of the diff reaches git.
+const printDiff = (repo, ...args) => spawnSync(process.execPath, [path.join(repo, '.claude', 'hooks', 'weakening.mjs'), '--print-diff', ...args], { cwd: repo, encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
+
+test('weakening --print-diff: the diff from the merge-base to HEAD, with context, without textconv or external diff', (t) => {
+  const repo = makeRepo(t, { files: { '.gitattributes': '*.ts diff=fake\n', 'src/a.test.ts': "test('x', () => {});\n" } });
+  git(repo, 'config', 'diff.fake.textconv', 'node -e "console.log(\'HIDDEN BY TEXTCONV\')"');
+  git(repo, 'config', 'diff.external', 'node -e "console.log(\'HIDDEN BY EXTERNAL DIFF\')"');
+  git(repo, 'branch', '-f', 'base-branch');
+  write(repo, 'src/a.test.ts', `test('x', () => {});\n${'it'}.only('y', () => {});\n`);
+  git(repo, 'commit', '-q', '-am', 'weaken');
+  write(repo, 'src/a.test.ts', 'uncommitted\n');
+  const r = printDiff(repo, 'base-branch');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^diff --git a\/src\/a\.test\.ts b\/src\/a\.test\.ts$/m);
+  assert.match(r.stdout, /^ test\('x', \(\) => \{\}\);$/m, 'context lines are kept for the reviewer');
+  assert.match(r.stdout, new RegExp(`^\\+${'it'}\\.only`, 'm'));
+  assert.doesNotMatch(r.stdout, /HIDDEN BY|uncommitted/);
+});
+
+test('weakening --print-diff: a ref that looks like an option is refused and writes nothing; extra arguments too', (t) => {
+  const repo = makeRepo(t);
+  for (const args of [['--output=pwned.txt'], ['-opwned.txt'], ['HEAD', '--output=pwned.txt'], []]) {
+    const r = printDiff(repo, ...args);
+    assert.equal(r.status, 2, JSON.stringify(args));
+    assert.ok(!fs.existsSync(path.join(repo, 'pwned.txt')), JSON.stringify(args));
+  }
+});
+
+test('weakening --print-diff: over 3000 lines only the list of files, and it says so', (t) => {
+  const repo = makeRepo(t);
+  git(repo, 'branch', '-f', 'base-branch');
+  write(repo, 'data/big.txt', Array.from({ length: 3500 }, (_, i) => `line ${i}`).join('\n'));
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'big');
+  const r = printDiff(repo, 'base-branch');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /supera le 3000 righe/);
+  assert.match(r.stdout, /data\/big\.txt \| 3500 \+/);
+  assert.doesNotMatch(r.stdout, /line 42/);
+});
+
 // A text file git is told to treat as binary, or a file with one NUL byte, must not hide a marker from the scan.
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 

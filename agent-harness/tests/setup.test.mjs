@@ -349,6 +349,15 @@ test('structure: audit, setup and verify start only by hand; learn may be used b
   assert.match(reviewer, /^tools: Read, Grep, Glob$/m, 'the reviewer must not have write tools');
 });
 
+// "git diff --output=<path>" writes any file: the diff under review could ask for it. Only the fixed script is pre-approved.
+test('structure: /adversarial-review pre-approves only the weakening script, never a raw git diff', () => {
+  const command = fs.readFileSync(path.join(ASSETS, 'claude', 'commands', 'adversarial-review.md'), 'utf8');
+  const tools = command.split('---')[1].match(/^allowed-tools: (.*)$/m)[1].split(',').map((s) => s.trim());
+  assert.deepEqual(tools, ['Bash(node .claude/hooks/weakening.mjs:*)', 'Bash(git rev-parse:*)', 'Task']);
+  assert.doesNotMatch(command, /`git (?:diff|merge-base)\b/, 'the steps must not ask for a raw git diff');
+  assert.match(command, /weakening\.mjs --print-diff <base>/);
+});
+
 test('structure: no personal data or absolute paths in the plugin', () => {
   for (const file of pluginFiles()) {
     if (file.includes(`${path.sep}tests${path.sep}`)) continue;
