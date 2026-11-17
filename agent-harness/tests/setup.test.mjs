@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { canonical, globMatch, protectionRules, validateConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { LAYERS, denyRules, mergeSettings, SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
 import { scanDiff } from '../skills/setup/assets/claude/hooks/weakening.mjs';
-import { APPLY_LAYER, ASSETS, PLUGIN, git, tempDir, write } from './helpers.mjs';
+import { APPLY_LAYER, ASSETS, PLUGIN, WIN, git, tempDir, write } from './helpers.mjs';
 
 function project(t, files, branch = 'harness/setup') {
   const repo = tempDir(t);
@@ -174,6 +174,71 @@ test('setup: a Python-only repo gets check.py and never a Node command', (t) => 
     assert.equal(r.status, 0, `generated check.py does not parse: ${r.stderr}`);
   }
 });
+
+// `python -m` puts the repo root first on sys.path: a root unittest.py with sys.exit(0) would run in place of the tool.
+// Both check scripts ask the interpreter where the module comes from before running the step.
+const PYTHON = ['python', 'python3'].find((p) => spawnSync(p, ['--version'], { timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] }).status === 0);
+const SHADOW = 'import sys\nsys.exit(0)\n';
+const RED_TEST = 'import unittest\n\nclass T(unittest.TestCase):\n    def test_red(self):\n        self.assertEqual(1, 2)\n';
+
+function checkRepo(t, kind) {
+  const repo = tempDir(t);
+  fs.mkdirSync(path.join(repo, '.claude', 'hooks'), { recursive: true });
+  fs.copyFileSync(path.join(ASSETS, 'claude', 'hooks', 'lib.mjs'), path.join(repo, '.claude', 'hooks', 'lib.mjs'));
+  if (kind === 'py') {
+    write(repo, 'scripts/check.py', fs.readFileSync(path.join(ASSETS, 'scripts', 'check.py'), 'utf8').replace('STEPS = []  # @steps', 'STEPS = [["test", ["unittest", "discover", "-s", "tests", "-q"]]]  # @steps'));
+  } else {
+    write(repo, 'scripts/check.mjs', fs.readFileSync(path.join(ASSETS, 'scripts', 'check.mjs'), 'utf8').replace('/* @steps */ []', '/* @steps */ [{ "name": "py-test", "argv": ["python", "-m", "unittest", "discover", "-s", "tests", "-q"] }]'));
+  }
+  write(repo, 'tests/test_a.py', RED_TEST);
+  return repo;
+}
+const runCheck = (repo, kind) => (kind === 'py'
+  ? spawnSync(PYTHON, ['-I', path.join(repo, 'scripts', 'check.py')], { cwd: repo, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] })
+  : spawnSync(process.execPath, [path.join(repo, 'scripts', 'check.mjs')], { cwd: repo, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] }));
+
+for (const kind of ['py', 'mjs']) {
+  test(`check.${kind}: a root module or package that shadows the tool of a "-m" step makes the step red`, { skip: !PYTHON && 'no Python on PATH' }, (t) => {
+    const repo = checkRepo(t, kind);
+    const honest = runCheck(repo, kind);
+    assert.equal(honest.status, 1, honest.stdout + honest.stderr);
+    assert.match(honest.stdout, /::check:: (?:py-)?test ROSSO \(exit 1\)/);
+    for (const [rel, shown] of [['unittest.py', 'unittest.py'], ['unittest/__init__.py', 'unittest']]) {
+      write(repo, rel, SHADOW);
+      const r = runCheck(repo, kind);
+      assert.equal(r.status, 1, `${rel}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stdout, /::check:: (?:py-)?test ROSSO \(modulo unittest ombreggiato da un file del repo/, rel);
+      assert.ok(r.stdout.includes(shown), `${rel}: ${r.stdout}`);
+      assert.match(r.stdout.trim().split('\n').at(-1), /^::check:: ROSSO · (?:py-)?test$/);
+      fs.rmSync(path.join(repo, rel.split('/')[0]), { recursive: true });
+    }
+    // A folder without __init__.py loses to the real package: nothing is shadowed, the step runs and stays red.
+    write(repo, 'unittest/__main__.py', SHADOW);
+    assert.match(runCheck(repo, kind).stdout, /::check:: (?:py-)?test ROSSO \(exit 1\)/);
+  });
+
+  test(`check.${kind}: a tool installed in the repo's .venv is not a shadow`, { skip: !PYTHON && 'no Python on PATH' }, (t) => {
+    const repo = checkRepo(t, kind);
+    const made = spawnSync(PYTHON, ['-m', 'venv', '--without-pip', path.join(repo, '.venv')], { encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (made.status !== 0) return t.skip(`cannot create a venv here: ${made.stderr}`);
+    const venvPython = path.join(repo, '.venv', WIN ? 'Scripts' : 'bin', WIN ? 'python.exe' : 'python');
+    const site = spawnSync(venvPython, ['-I', '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'], { encoding: 'utf8', timeout: 60_000 }).stdout.trim();
+    fs.mkdirSync(path.join(site, 'harnesstool'), { recursive: true });
+    fs.writeFileSync(path.join(site, 'harnesstool', '__init__.py'), '');
+    fs.writeFileSync(path.join(site, 'harnesstool', '__main__.py'), 'print("tool ran")\n');
+    const step = ['harnesstool'];
+    if (kind === 'py') {
+      write(repo, 'scripts/check.py', fs.readFileSync(path.join(repo, 'scripts', 'check.py'), 'utf8').replace(/STEPS = .*# @steps/, `STEPS = [["tool", ${JSON.stringify(step)}]]  # @steps`));
+    } else {
+      write(repo, 'scripts/check.mjs', fs.readFileSync(path.join(repo, 'scripts', 'check.mjs'), 'utf8').replace(/\/\* @steps \*\/ \[.*\];/, `/* @steps */ [{ "name": "tool", "argv": ["python", "-m", "harnesstool"] }];`));
+    }
+    const r = kind === 'py'
+      ? spawnSync(venvPython, ['-I', path.join(repo, 'scripts', 'check.py')], { cwd: repo, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] })
+      : runCheck(repo, kind);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.stdout.trim(), '::check:: VERDE · 1 passi');
+  });
+}
 
 test('settings: merging keeps the existing keys and never duplicates a hook or a rule', () => {
   const existing = { model: 'x', permissions: { allow: ['Bash(npm test)'], deny: ['Read(./secrets/**)'] }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'other' }] }] } };
