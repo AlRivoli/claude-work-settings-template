@@ -374,6 +374,32 @@ function checkCi(root, config) {
   }
 }
 
+const PLUGIN_ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'setup', 'assets');
+// Files setup always brings to the plugin's version, and the layers that rely on each. The hooks run whatever is on
+// disk and Bash can rewrite them: the guard does not see Bash, and a rewritten stop-check.mjs judges itself.
+const OWNED_FILES = [
+  ['.claude/hooks/lib.mjs', 'claude/hooks/lib.mjs', [2]],
+  ['.claude/hooks/guard.mjs', 'claude/hooks/guard.mjs', [4, 7]],
+  ['.claude/hooks/file-check.mjs', 'claude/hooks/file-check.mjs', [5]],
+  ['.claude/hooks/stop-check.mjs', 'claude/hooks/stop-check.mjs', [6]],
+  ['.claude/hooks/pre-commit.mjs', 'claude/hooks/pre-commit.mjs', [8]],
+  ['.githooks/pre-commit', 'githooks/pre-commit', [8]],
+  ['.claude/hooks/weakening.mjs', 'claude/hooks/weakening.mjs', [6, 9, 10]],
+  ['.claude/agents/adversarial-reviewer.md', 'claude/agents/adversarial-reviewer.md', [10]],
+  ['.claude/commands/adversarial-review.md', 'claude/commands/adversarial-review.md', [10]],
+];
+
+/** Every harness-owned file present in the repo is the plugin's, apart from line endings and a BOM. */
+function checkOwnedCopies(root) {
+  const digest = (text) => crypto.createHash('sha256').update(text.replace(/^﻿/, '').replace(/\r\n/g, '\n')).digest('hex');
+  for (const [rel, asset, layers] of OWNED_FILES) {
+    const installed = readText(root, rel);
+    if (installed === null) continue; // a missing file is reported by the layer that needs it
+    if (digest(installed) === digest(fs.readFileSync(path.join(PLUGIN_ASSETS, ...asset.split('/')), 'utf8'))) continue;
+    for (const n of layers) fail(n, `${rel} è diverso da quello del plugin: gli hook eseguono il file così com'è sul disco. Se non è un aggiornamento voluto da una persona, rilancia /agent-harness:setup ${layers[0]}`);
+  }
+}
+
 function checkReviewerStatic(root) {
   const agent = readText(root, '.claude/agents/adversarial-reviewer.md');
   if (agent === null) fail(10, 'manca .claude/agents/adversarial-reviewer.md: /agent-harness:setup 10');
@@ -682,6 +708,7 @@ async function verify(start) {
   checkSettings(root, settings, user);
   checkPreCommitStatic(root);
   checkReviewerStatic(root);
+  checkOwnedCopies(root);
   let config = null;
   try {
     config = loadConfig(root);

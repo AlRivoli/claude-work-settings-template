@@ -153,12 +153,30 @@ describe('verify', { concurrency: 4, timeout: 600_000 }, () => {
     await expectOnly(repo, 'S4');
   });
 
-  it('FAIL: an alias of a protected path is not denied', async () => {
+  it('FAIL: an alias of a protected path is not denied (and lib.mjs is no longer the plugin\'s)', async () => {
     const repo = copy();
     edit(repo, '.claude/hooks/lib.mjs', (t) => t.replace('if (inGitFolder(target.forms)) return', 'if (false) return'));
     commitAll(repo);
-    const r = await expectOnly(repo, 'S4');
+    const r = await verify(repo);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    for (const [name, status] of Object.entries(layers(r.stdout))) assert.equal(status, ['S2', 'S4'].includes(name) ? 'FAIL' : 'PASS', `${name} in\n${r.stdout}`);
     assert.match(r.stdout, /alias "\.git/);
+    assert.match(r.stdout, /\.claude\/hooks\/lib\.mjs è diverso da quello del plugin/);
+  });
+
+  // The Stop and the guard run whatever is on disk, and Bash can rewrite them: a copy that is not the plugin's
+  // fails its layers even when every probe still passes. Line endings alone are not a difference.
+  it('FAIL: a harness file that differs from the plugin\'s, even only in a comment; CRLF is not a difference', async () => {
+    const repo = copy();
+    edit(repo, '.claude/hooks/guard.mjs', (t) => `${t}// harmless?\n`);
+    edit(repo, '.claude/commands/adversarial-review.md', (t) => t.replace('Bash(git rev-parse:*)', 'Bash(git rev-parse:*), Bash(git diff:*)'));
+    edit(repo, '.claude/hooks/stop-check.mjs', (t) => t.replace(/\r?\n/g, '\r\n'));
+    commitAll(repo);
+    const r = await verify(repo);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    for (const [name, status] of Object.entries(layers(r.stdout))) assert.equal(status, ['S4', 'S7', 'S10'].includes(name) ? 'FAIL' : 'PASS', `${name} in\n${r.stdout}`);
+    assert.match(r.stdout, /\.claude\/hooks\/guard\.mjs è diverso da quello del plugin[^\n]*setup 4/);
+    assert.match(r.stdout, /\.claude\/commands\/adversarial-review\.md è diverso da quello del plugin/);
   });
 
   it('FAIL: a weakened test is not seen', async () => {
