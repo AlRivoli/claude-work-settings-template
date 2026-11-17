@@ -379,6 +379,14 @@ export const GREP_SECRET_EXCLUDES = (() => {
   return globs.map((g) => `!${g}`);
 })();
 
+// `python -m <tool>` puts the repo root first on sys.path, so a root module or package named like a tool of the check
+// (or like `py`, which pytest imports) runs in its place: one `sys.exit(0)` and the step is green. Every importable
+// form: source, bytecode, extension module, and the two files that make a folder runnable as a package.
+// ponytail: only the tools themselves; a root module named like one of their dependencies (pluggy.py) is not listed.
+const PY_SHADOW_NAMES = '{pytest,py,unittest,ruff,mypy,pyright,vulture,coverage}';
+export const PY_SHADOW_GLOBS = [`${PY_SHADOW_NAMES}.{py,pyw,pyc}`, `${PY_SHADOW_NAMES}.*{pyd,so}`, `${PY_SHADOW_NAMES}/{__init__,__main__}.*`];
+const PY_SHADOW_REASON = 'Alla radice del repo questo nome ombreggia uno strumento Python del check: `python -m` lo eseguirebbe al suo posto. Dai al modulo un altro nome o spostalo in una cartella.';
+
 // Protections no configuration can remove.
 const BUILTIN = [
   { glob: '.claude/harness.json', reason: 'È la configurazione dell\'harness e la gestisce l\'umano. Se vuoi un cambio, descrivilo nella risposta finale.' },
@@ -396,6 +404,7 @@ const BUILTIN = [
   // would turn every check green.
   { glob: '**/{node_modules,.venv}/**', reason: 'Sono dipendenze installate: non si modificano a mano. Per cambiarle reinstalla con il gestore di pacchetti.' },
   { glob: '{CODEOWNERS,.github/CODEOWNERS,.gitlab/CODEOWNERS,docs/CODEOWNERS}', reason: 'Stabilisce chi approva i cambi ai file protetti prima del merge. Una modifica che vorresti va nella risposta finale come proposta, e la applica la persona.' },
+  ...PY_SHADOW_GLOBS.map((glob) => ({ glob, reason: PY_SHADOW_REASON })),
 ];
 
 /** Every protection in force: built in, the check file, then harness.json. */

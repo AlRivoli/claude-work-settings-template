@@ -28,7 +28,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ROOT, STATUS_FILE, UNTRACKED, canonical, gitScanConfig, globMatch, loadConfig, protectionRules, readDiff, runProgram, sanitize, timeLeft } from './lib.mjs';
+import { PY_SHADOW_GLOBS, ROOT, STATUS_FILE, UNTRACKED, canonical, gitScanConfig, globMatch, loadConfig, protectionRules, readDiff, runProgram, sanitize, timeLeft } from './lib.mjs';
 
 // Harness files name the very markers they look for, and prose (an audit report, the harness log) may quote them:
 // neither is scanned.
@@ -73,6 +73,7 @@ const CONFIG_KEY = { severity: 'alta', reason: SELECTION, re: new RegExp(`^\\s*[
 // Keys that switch a lint, type or coverage rule off (extend-ignore, ignore_errors, per-file-ignores). Not in
 // package.json, where "ignore" is also the name of a common dependency. "pkg-ignore==1.0" is a requirement, not a key.
 const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: /^\s*["']?(?=[a-z_])[\w.-]*ignore[\w.-]*["']?\s*[:=](?!=)/i };
+const SHADOW_REASON = 'modulo Python alla radice che prende il posto di uno strumento del check';
 const ASSERTION = /\bassert\w*\s*[.(]|\bassert\s|\bexpect\s*\(|\.should\b|\bpytest\.raises\b/;
 // What a JS file brings in from node:assert, assert or assert/strict, read over a whole text so an import broken over
 // several lines counts. Bare names ("{ strictEqual, deepEqual as same }", "{ ok, equal: eq } = require(...)"): a call
@@ -285,7 +286,10 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
   let stats = null;
   let oldName = null;
   const configs = [];
+  let shadow = null;
   const flush = () => {
+    if (shadow) findings.push({ file: shadow, line: 1, severity: 'alta', reason: SHADOW_REASON });
+    shadow = null;
     if (!stats) return;
     // Counted once the whole file is seen: what it imports from assert comes from both sides of the file (readImage),
     // since -U0 leaves the import out of the hunk, plus the lines of the diff.
@@ -302,12 +306,17 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
   for (const raw of diff.split('\n')) {
     if (raw.startsWith('diff --git ')) {
       flush();
+      // Judged on this line, the only one an empty new file has. The new side is what follows the last " b/": a
+      // folder named "x b" can only make a false finding, never hide one. Unquoted: the shadow names never need quotes.
+      const newSide = raw.slice(raw.lastIndexOf(' b/') + 3);
+      shadow = PY_SHADOW_GLOBS.some((g) => globMatch(g, canonical(newSide))) ? newSide : null;
       file = null;
       oldName = null;
       skip = true;
       header = true;
       continue;
     }
+    if (header && raw.startsWith('deleted file mode')) shadow = null;
     if (header && raw.startsWith('--- ')) {
       oldName = sideName(raw.slice(4).replace(/\t$/, ''), 'a');
       continue;

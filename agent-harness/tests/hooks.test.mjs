@@ -33,6 +33,32 @@ test('guard: every built-in protection denies a write, with the reason', (t) => 
   assert.match(runHook(repo, 'guard.mjs', write$('Write', 'tsconfig.json')).stderr, /configura i tipi/);
 });
 
+// `python -m pytest` puts the repo root first on sys.path: a root module or package of the same name runs instead.
+test('guard: a root module or package that would shadow a Python tool of the check is protected; ordinary files are not', (t) => {
+  const repo = makeRepo(t);
+  const shadows = ['pytest.py', 'PyTest.py', 'unittest.py', 'ruff.py', 'mypy.py', 'pyright.py', 'vulture.py', 'coverage.py', 'py.py', 'pytest.pyw', 'pytest.pyc',
+    'pytest.pyd', 'pytest.cp312-win_amd64.pyd', 'mypy.cpython-312-x86_64-linux-gnu.so', 'pytest/__init__.py', 'pytest/__main__.py', 'coverage/__init__.py', 'unittest/__main__.pyc'];
+  for (const file of shadows) {
+    const r = runHook(repo, 'guard.mjs', write$('Write', file));
+    assert.ok(denied(r), `${file} was allowed: ${r.status} ${r.stderr}`);
+    assert.match(r.stderr, /ombreggi/, file);
+  }
+  for (const file of ['src/pytest.py', 'tests/test_pytest.py', 'coverage/lcov.info', 'coverage/index.html', 'py/app.py', 'pytest.ini.md', 'ruff_rules.py', 'py.typed', 'coverage.xml']) {
+    assert.ok(silent(runHook(repo, 'guard.mjs', write$('Write', file))), `${file} was denied`);
+  }
+});
+
+test('stop: a root module that shadows a Python tool blocks; ordinary coverage output does not', (t) => {
+  const repo = makeRepo(t);
+  write(repo, 'coverage/lcov.info', 'TN:\n');
+  write(repo, 'coverage/index.html', '<html></html>\n');
+  assert.ok(silent(stop(repo)), 'coverage output must not block the Stop');
+  write(repo, 'pytest.py', 'import sys\nsys.exit(0)\n');
+  const r = stop(repo);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /pytest\.py/);
+});
+
 test('guard: a relative path resolves against the session cwd; without a cwd it is denied', (t) => {
   const repo = makeRepo(t);
   const inSrc = (input) => ({ ...input, cwd: path.join(repo, 'src') });

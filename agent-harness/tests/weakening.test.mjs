@@ -608,6 +608,26 @@ test('weakening: a test file renamed to another test name is a finding, staged o
   assert.deepEqual(at(baseFindings('base-branch', repo)), ['src/a.test.ts asserzioni tolte (2)']);
 });
 
+test('weakening: a root module or package that shadows a Python tool is found, empty or not; deleting one is not', () => {
+  const shadow = 'alta modulo Python alla radice che prende il posto di uno strumento del check';
+  assert.deepEqual(reasons(diff('pytest.py', ['+import sys', '+sys.exit(0)'])), [`pytest.py:1 ${shadow}`]);
+  // An empty file has no "+++" header in a git diff, and still turns `python -m pytest` green.
+  assert.deepEqual(reasons('diff --git a/coverage/__main__.py b/coverage/__main__.py\nnew file mode 100644\nindex 0000000..e69de29\n'), [`coverage/__main__.py:1 ${shadow}`]);
+  assert.deepEqual(reasons('diff --git a/x.py b/Ruff.py\nsimilarity index 100%\nrename from x.py\nrename to Ruff.py\n'), [`Ruff.py:1 ${shadow}`]);
+  assert.deepEqual(reasons('diff --git a/pytest.py b/pytest.py\ndeleted file mode 100644\n--- a/pytest.py\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-x = 1\n'), []);
+  assert.deepEqual(reasons(diff('src/pytest.py', ['+x = 1'])), []);
+  assert.deepEqual(reasons(diff('coverage/lcov.info', ['+TN:'])), []);
+});
+
+test('weakening --base: an empty root pytest.py committed on the branch is found', (t) => {
+  const repo = makeRepo(t);
+  git(repo, 'branch', '-f', 'base-branch');
+  write(repo, 'pytest.py', '');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'shadow');
+  assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file}:${f.line}`), ['pytest.py:1']);
+});
+
 // ------------------------------------------------------------------------------- committed protected files (CI)
 
 const commitAll = (repo, message) => {
