@@ -685,6 +685,21 @@ test('weakening: every added rule in a .gitignore, .ignore or .rgignore is found
   assert.deepEqual(reasons(diff('docs/gitignore.md', ['+tests/'])), []);
 });
 
+// Ignoring a secret keeps it out of git and hides no code: blocking it would push the agent to un-ignore a .env.
+test('weakening: an ignore rule that can only match secrets (.env files, private keys) is not a finding', () => {
+  const secretsOnly = ['.env', '.ENV', '.env*', '.env.*', '.env.*.local', '/.env.local', '**/.env.production', 'config/.env', '.envrc', '.env.keys  ',
+    '*.pem', '*.KEY', 'secrets/*.key', 'certs/**/*.p12', 'server.key', 'id_rsa', '/id_ed25519', '*.keystore'];
+  for (const rule of secretsOnly) {
+    for (const file of ['.gitignore', 'src/.ignore', '.rgignore']) assert.deepEqual(reasons(diff(file, [`+${rule}`])), [], `${file}: ${JSON.stringify(rule)}`);
+  }
+});
+
+test('weakening: a negation, a mixed or wider pattern, or a folder rule is still found even when it names a secret', () => {
+  const stillFound = ['!.env.example', '!*.pem', '!.env', '*env*', '*.env', '.env*/', '.env/', '.env/*', '.env/**', '*.pem/', '*', '**', 'tests/',
+    '.env.example', 'env', '.env\\*', 'id_rsa.d/', 'keys/*', 'src/*.py', '.en?', '[.]env'];
+  for (const rule of stillFound) assert.equal(reasons(diff('.gitignore', [`+${rule}`])).length, 1, JSON.stringify(rule));
+});
+
 test('weakening: adding tests/ to .gitignore is found, and the CLI exits 1', (t) => {
   const repo = makeRepo(t, { files: { '.gitignore': 'node_modules/\n', 'tests/test_a.py': 'def test_a():\n    assert True\n' } });
   write(repo, '.gitignore', 'node_modules/\ntests/\n');

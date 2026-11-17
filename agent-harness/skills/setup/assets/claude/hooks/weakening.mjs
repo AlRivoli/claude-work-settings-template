@@ -31,7 +31,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PY_SHADOW_GLOBS, ROOT, STATUS_FILE, UNTRACKED, canonical, gitScanConfig, globMatch, loadConfig, protectionRules, readDiff, runProgram, sanitize, timeLeft } from './lib.mjs';
+import { KEY_NAMES, PY_SHADOW_GLOBS, ROOT, STATUS_FILE, UNTRACKED, canonical, gitScanConfig, globMatch, isEnvSecret, isKeyFile, loadConfig, protectionRules, readDiff, runProgram, sanitize, timeLeft } from './lib.mjs';
 
 // Harness files name the very markers they look for, and prose (an audit report, the harness log) may quote them:
 // neither is scanned.
@@ -83,6 +83,25 @@ const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di
 // Stop's scan: any rule added here can take files out of the check.
 const IGNORE_FILE = /(?:^|\/)\.(?:gitignore|ignore|rgignore)$/i;
 const IGNORE_REASON = 'file nascosto a git e agli strumenti che leggono i file di ignore (ruff, prettier): il check può non vederlo';
+const KEY_EXTENSIONS = KEY_NAMES.filter((g) => g.startsWith('*.')).map((g) => g.slice(1));
+
+/**
+ * True for an ignore rule that can match only secrets: a .env file or a private key. It keeps them out of git and
+ * hides no code, and reporting it would push the agent to un-ignore a secret. Judged on the last path segment,
+ * which every match ends with: a literal secret name, a wildcard after a literal ".env" prefix (".env*"), or a
+ * literal key extension after the wildcards ("*.pem"). ponytail: a folder named like a secret (".envtests/") is
+ * ignored by the same rule; moving tests there shows up as tests deleted. A negation, a folder rule ("x/"), a last segment of "*" or
+ * "**", an escape, or a wildcard anywhere else is reported: it can show or hide more than secrets.
+ */
+function ignoresOnlySecrets(rule) {
+  const pattern = rule.replace(/\s+$/, ''); // git drops unescaped trailing spaces
+  if (pattern.startsWith('!') || pattern.endsWith('/') || pattern.includes('\\')) return false;
+  const last = pattern.split('/').pop();
+  const name = last.toLowerCase();
+  if (!/[*?[]/.test(last)) return isEnvSecret(canonical(last)) || isKeyFile(canonical(last));
+  return name.startsWith('.env') || KEY_EXTENSIONS.some((ext) => name.endsWith(ext));
+}
+
 const SHADOW_REASON = 'modulo Python alla radice che prende il posto di uno strumento del check';
 const ASSERTION = /\bassert\w*\s*[.(]|\bassert\s|\bexpect\s*\(|\.should\b|\bpytest\.raises\b/;
 // What a JS file brings in from node:assert, assert or assert/strict, read over a whole text so an import broken over
@@ -366,7 +385,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
         const [severity, reason] = key.split('\0');
         findings.push({ file, line, severity, reason });
       }
-      if (stats.ignoreFile && text.trim() !== '' && !text.startsWith('#')) findings.push({ file, line, severity: 'media', reason: IGNORE_REASON });
+      if (stats.ignoreFile && text.trim() !== '' && !text.startsWith('#') && !ignoresOnlySecrets(text)) findings.push({ file, line, severity: 'media', reason: IGNORE_REASON });
       stats.added.push(text);
       const t = stats.configFile && text.match(THRESHOLD);
       if (t && stats.thresholds.has(t[1].toLowerCase()) && Number(t[2]) < stats.thresholds.get(t[1].toLowerCase())) {
