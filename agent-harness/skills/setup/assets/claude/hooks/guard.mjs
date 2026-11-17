@@ -51,8 +51,9 @@ const onlyStars = (piece) => expandBraces(piece).some((alt) => /^[*/\\]+$/.test(
 
 /**
  * Grep hands each piece of its glob to ripgrep as its own --glob, and a matching --glob includes hidden and
- * gitignored files: "*.old" reads ".env.old", "*.key" a private key. The same input comes back with GREP_SECRET_EXCLUDES appended, one piece
- * each: in ripgrep the last glob that matches wins. updatedInput replaces the whole input, so every field is echoed.
+ * gitignored files: "*.old" reads ".env.old", "*.key" a private key. The same input comes back with
+ * GREP_SECRET_EXCLUDES appended, one piece each: in ripgrep the last glob that matches wins. updatedInput replaces the
+ * whole input, so every field is echoed.
  *
  * "allow" auto-approves the call, so it is given only where reads are allowed anyway: a search whose folder (path,
  * or the session cwd without one) resolves to the project root or inside it. Anywhere else "ask" shows the rewritten
