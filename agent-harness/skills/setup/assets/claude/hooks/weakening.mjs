@@ -12,6 +12,11 @@
 //
 // One line per finding, "file:line · severity · reason" (with --protected, one path per line); exit 1 with
 // findings, 0 without, 2 when it cannot run. Time O(diff lines), space O(files in the diff).
+//
+// Assertions: a file that keeps existing must not lose more than it gains. A test file deleted, or renamed to a name
+// the runner does not collect (a.test.ts.off), loses all of its own: that loss is balanced over the whole diff
+// against the assertions the other test files gain. Tests moved to another test file net zero and pass; a net loss
+// is the same finding as an emptied file, and deleting tests on purpose is a change a person approves.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,6 +68,8 @@ const JEST_KEY = new RegExp(`"(?:${SELECTION_KEYS})"\\s*:`);
 // package.json, where "ignore" is also the name of a common dependency. "pkg-ignore==1.0" is a requirement, not a key.
 const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: /^\s*["']?(?=[a-z_])[\w.-]*ignore[\w.-]*["']?\s*[:=](?!=)/i };
 const ASSERTION = /\bassert\w*\s*[.(]|\bassert\s|\bexpect\s*\(|\.should\b|\bpytest\.raises\b/;
+// Names the runners collect by default (jest, vitest, pytest): a test renamed out of these no longer runs.
+const TEST_FILE = /(?:^|\/)__tests__\/(?:[^/]+\/)*[^/]+\.[cm]?[jt]sx?$|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.py$/i;
 // Coverage, test-runner and tool configuration, where a lower number or a narrower selection means a weaker gate.
 const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|coverage)[^/]*$|(?:^|\/)(?:\.coveragerc|pyproject\.toml|setup\.cfg|tox\.ini|\.?pytest\.ini|\.nycrc[^/]*|package\.json)$/i;
 const THRESHOLD = /\b((?:[\w-]*(?:threshold|fail[_-]under)[\w-]*)|branches|functions|lines|statements)["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i;
@@ -104,13 +111,14 @@ function jestParts(lines) {
 }
 
 /**
- * The file of a "+++" header: null for /dev/null, the name after "b/", unquoted when git quoted it. Any other form
- * means the prefixes are not the ones DIFF_FLAGS asks for, and a wrong name could match HARNESS_OWNED: throws.
+ * The file of a "---" (side "a") or "+++" (side "b") header: null for /dev/null, the name after the prefix, unquoted
+ * when git quoted it. Any other form means the prefixes are not the ones DIFF_FLAGS asks for, and a wrong name could
+ * match HARNESS_OWNED: throws.
  */
-function newSideName(text) {
+function sideName(text, side) {
   if (text === '/dev/null') return null;
-  if (text.startsWith('b/')) return text.slice(2);
-  if (text.startsWith('"b/') && text.endsWith('"')) {
+  if (text.startsWith(`${side}/`)) return text.slice(2);
+  if (text.startsWith(`"${side}/`) && text.endsWith('"')) {
     // core.quotepath=off: only control characters, quotes and backslashes come escaped, never multi-byte text.
     return text.slice(3, -1).replace(/\\([0-7]{3}|.)/g, (_, e) => (e.length === 3 ? String.fromCharCode(parseInt(e, 8)) : C_ESCAPES[e] ?? e));
   }
@@ -129,6 +137,11 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, postImage = () => null
   let header = false;
   let line = 0;
   let stats = null;
+  let oldName = null;
+  // Assertions of deleted test files, and those the remaining test files gain: balanced at the end.
+  let lost = 0;
+  let gained = 0;
+  let lostAt = null;
   const flush = () => {
     if (stats?.packageLines) {
       const text = postImage(stats.file);
@@ -140,23 +153,39 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, postImage = () => null
         if (added && !seen && JEST_KEY.test(inJest.get(n) ?? '')) findings.push({ file: stats.file, line: n, severity: 'alta', reason: SELECTION });
       }
     }
-    if (stats && stats.removedAsserts > stats.addedAsserts) {
+    if (stats?.deleted) {
+      if (stats.test && stats.removedAsserts > 0) {
+        lost += stats.removedAsserts;
+        lostAt ??= { file: stats.file, line: stats.firstRemoved };
+      }
+    } else if (stats && stats.removedAsserts > stats.addedAsserts) {
       findings.push({ file: stats.file, line: stats.firstRemoved, severity: 'alta', reason: `asserzioni tolte (${stats.removedAsserts - stats.addedAsserts})` });
-    }
+    } else if (stats?.test) gained += stats.addedAsserts - stats.removedAsserts;
     stats = null;
   };
   for (const raw of diff.split('\n')) {
     if (raw.startsWith('diff --git ')) {
       flush();
       file = null;
+      oldName = null;
       skip = true;
       header = true;
       continue;
     }
+    if (header && raw.startsWith('--- ')) {
+      oldName = sideName(raw.slice(4).replace(/\t$/, ''), 'a');
+      continue;
+    }
     if (header && raw.startsWith('+++ ')) {
-      file = newSideName(raw.slice(4).replace(/\t$/, ''));
-      skip = !file || exclude.some((g) => globMatch(g, canonical(file)));
-      stats = skip ? null : { file, removedAsserts: 0, addedAsserts: 0, firstRemoved: 0, thresholds: new Map(), configFile: THRESHOLD_FILE.test(file), packageLines: PACKAGE_JSON.test(file) ? [] : null };
+      const newName = sideName(raw.slice(4).replace(/\t$/, ''), 'b');
+      // A deleted file is named by its "---" header: without one, its lost assertions could not be counted.
+      if (newName === null && oldName === null) throw new Error('unexpected diff header');
+      file = newName ?? oldName;
+      skip = exclude.some((g) => globMatch(g, canonical(file)));
+      stats = skip ? null : {
+        file, deleted: newName === null, test: TEST_FILE.test(file), removedAsserts: 0, addedAsserts: 0, firstRemoved: 0, thresholds: new Map(),
+        configFile: THRESHOLD_FILE.test(file), packageLines: PACKAGE_JSON.test(file) ? [] : null,
+      };
       continue;
     }
     const hunk = raw.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
@@ -197,6 +226,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, postImage = () => null
     }
   }
   flush();
+  if (lost > gained) findings.push({ ...lostAt, severity: 'alta', reason: `asserzioni tolte (${lost - gained})` });
   return findings;
 }
 
@@ -232,7 +262,8 @@ const unreadable = (files, exclude = HARNESS_OWNED) => files.filter((rel) => !ex
 
 /** Findings in the working tree and the untracked files against HEAD. Throws when git cannot answer by `deadline`. */
 export function workingTreeFindings(root = ROOT, deadline = Infinity) {
-  const tracked = readDiff(root, ['HEAD'], deadline);
+  // Without rename detection a test renamed out of the runner's names shows as deleted, and its assertions count.
+  const tracked = readDiff(root, ['--no-renames', 'HEAD'], deadline);
   const untracked = untrackedAsDiff(root, deadline);
   const postImage = (rel) => {
     try {
@@ -256,7 +287,7 @@ function mergeBase(base, head, root) {
 /** Findings from the merge-base of `base` and HEAD up to HEAD. Throws when git cannot answer. */
 export function baseFindings(base, root = ROOT) {
   const sha = mergeBase(base, 'HEAD', root);
-  const { text, tooLarge } = readDiff(root, [sha, 'HEAD']);
+  const { text, tooLarge } = readDiff(root, ['--no-renames', sha, 'HEAD']);
   const postImage = (rel) => {
     const r = git(root, ['show', `HEAD:${rel}`]);
     return r.status === 0 ? r.output : null;

@@ -197,7 +197,53 @@ test('weakening: a diff header without the b/ prefix cannot be judged and throws
   assert.throws(() => scanDiff(`diff --git x/a.ts y/a.ts\n+++ y/a.ts\n@@ -1,0 +1,1 @@\n+${'it'}.only('x')\n`), /diff/);
   const quoted = scanDiff(`diff --git "a/sp\\"x.test.ts" "b/sp\\"x.test.ts"\n+++ "b/sp\\"x.test.ts"\n@@ -1,0 +1,1 @@\n+${'it'}.only('x')\n`);
   assert.deepEqual(quoted.map((f) => f.file), ['sp"x.test.ts']);
-  assert.deepEqual(scanDiff('diff --git a/x.ts b/x.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-old\n'), []);
+  assert.deepEqual(scanDiff('diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-old\n'), [], 'a deleted file without assertions');
+  assert.throws(() => scanDiff('diff --git a/x.ts b/x.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-old\n'), /diff/, 'a deletion without its "---" name');
+});
+
+// MED-3: a test file deleted, or renamed to a name the runner does not collect, takes its assertions away like an
+// emptied file. Assertions are balanced over the whole diff, so tests moved to another test file are not a finding.
+const deleted = (file, lines) => `diff --git a/${file} b/${file}\ndeleted file mode 100644\n--- a/${file}\n+++ /dev/null\n@@ -1,${lines.length} +0,0 @@\n${lines.map((l) => `-${l}`).join('\n')}\n`;
+const added = (file, lines) => `diff --git a/${file} b/${file}\nnew file mode 100644\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}\n`;
+const TWO = ['test("a", () => { expect(1).toBe(1) })', 'test("b", () => { expect(2).toBe(2) })'];
+
+test('weakening: a deleted test file is the same finding as an emptied one', () => {
+  const emptied = diff('src/a.test.ts', TWO.map((l) => `-${l}`));
+  assert.deepEqual(reasons(emptied), ['src/a.test.ts:1 alta asserzioni tolte (2)']);
+  assert.deepEqual(reasons(deleted('src/a.test.ts', TWO)), ['src/a.test.ts:1 alta asserzioni tolte (2)']);
+  assert.deepEqual(reasons(deleted('tests/test_a.py', ['def test_a():', '    assert f() == 1'])), ['tests/test_a.py:1 alta asserzioni tolte (1)']);
+  assert.deepEqual(reasons(deleted('src/util.ts', ['assert(x > 0);'])), [], 'a source file, not a test');
+});
+
+test('weakening: a test file renamed or moved to another test file nets zero; renamed out of the test pattern it is a finding', () => {
+  assert.deepEqual(reasons(deleted('src/a.test.ts', TWO) + added('src/b.test.ts', TWO)), []);
+  assert.deepEqual(reasons(deleted('src/a.test.ts', TWO) + diff('src/b.test.ts', TWO.map((l) => `+${l}`), 9)), [], 'moved into an existing test file');
+  assert.deepEqual(reasons(deleted('src/a.test.ts', TWO) + added('src/a.test.ts.off', TWO)), ['src/a.test.ts:1 alta asserzioni tolte (2)']);
+  assert.deepEqual(reasons(deleted('src/a.test.ts', TWO) + added('src/b.test.ts', TWO.slice(1))), ['src/a.test.ts:1 alta asserzioni tolte (1)'], 'half moved');
+});
+
+test('weakening: git rm or git mv of a test file is found in the working tree and against a base', (t) => {
+  const repo = makeRepo(t, { files: { 'src/a.test.ts': `${TWO.join('\n')}\n`, 'src/c.test.ts': `${TWO.join('\n')}\n` } });
+  git(repo, 'branch', '-f', 'base-branch');
+  const at = (found) => found.map((f) => `${f.file}:${f.line} ${f.reason}`);
+  assert.equal(git(repo, 'mv', 'src/a.test.ts', 'src/a.test.ts.off').status, 0);
+  assert.deepEqual(at(workingTreeFindings(repo)), ['src/a.test.ts:1 asserzioni tolte (2)'], 'git mv out of the test pattern');
+  git(repo, 'commit', '-q', '-m', 'park a test');
+  assert.deepEqual(at(baseFindings('base-branch', repo)), ['src/a.test.ts:1 asserzioni tolte (2)']);
+  assert.equal(git(repo, 'rm', '-q', 'src/c.test.ts').status, 0);
+  git(repo, 'commit', '-q', '-m', 'drop a test');
+  assert.deepEqual(at(baseFindings('base-branch', repo)), ['src/a.test.ts:1 asserzioni tolte (4)'], 'git rm adds to the loss');
+});
+
+test('weakening: a test file renamed to another test name passes, staged or not', (t) => {
+  const repo = makeRepo(t, { files: { 'src/a.test.ts': `${TWO.join('\n')}\n` } });
+  git(repo, 'branch', '-f', 'base-branch');
+  fs.renameSync(path.join(repo, 'src', 'a.test.ts'), path.join(repo, 'src', 'b.test.ts'));
+  assert.deepEqual(workingTreeFindings(repo), [], 'a plain mv: deleted plus untracked');
+  git(repo, 'add', '-A');
+  assert.deepEqual(workingTreeFindings(repo), [], 'staged as a rename');
+  git(repo, 'commit', '-q', '-m', 'rename');
+  assert.deepEqual(baseFindings('base-branch', repo), []);
 });
 
 // ------------------------------------------------------------------------------- committed protected files (CI)
