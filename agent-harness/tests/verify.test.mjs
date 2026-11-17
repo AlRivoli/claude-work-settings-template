@@ -312,6 +312,13 @@ describe('verify', { concurrency: 4, timeout: 600_000 }, () => {
     assert.equal(layers(loose.stdout).S9, 'FAIL', loose.stdout);
   });
 
+  it('the Stop probe gives up RED without writing to the user\'s give-up log', async () => {
+    const userTmp = mkTemp('agent-harness-verify-usertmp-');
+    const r = await verify(fixture, { TMP: userTmp, TEMP: userTmp, TMPDIR: userTmp, XDG_RUNTIME_DIR: userTmp });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    for (const dir of ['agent-harness-stop', 'agent-harness']) assert.ok(!fs.existsSync(path.join(userTmp, dir, 'stop-rosso.log')), dir);
+  });
+
   it('WARN: HARNESS_NO_STOP_CHECK in the environment', async () => {
     const r = await verify(fixture, { HARNESS_NO_STOP_CHECK: '1' });
     assert.equal(layers(r.stdout).S6, 'WARN', r.stdout);

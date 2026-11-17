@@ -6,6 +6,8 @@
 // Exit 2 sends the reason back to the model. After stop.maxAttempts blocks in a row it lets go (exit 0) and tells
 // the human the check is RED. `stop_hook_active` only counts attempts, it never lets a red check through.
 // The counter lives outside the repo, one file per session; rewriting it can only bring the RED message forward.
+// Giving up RED also appends a line without content to stop-rosso.log next to the counters, for unattended runs.
+// The unattended skip (two consents) skips only the check: the git scans, which take seconds, still block.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,11 +27,11 @@ const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const isLink = (file) => Boolean(fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink());
 
 /**
- * The counter file of this session, or null when its folder cannot be trusted: it must be a real folder and, on
- * POSIX, owned by this user and closed to others (0700). Without a counter the hook keeps blocking: the human still
- * sees the RED check.
+ * The folder of the counters and of the give-up log, or null when it cannot be trusted: it must be a real folder
+ * and, on POSIX, owned by this user and closed to others (0700). Without it the hook keeps blocking: the human
+ * still sees the RED check.
  */
-function counterFile(sessionId) {
+function privateDir() {
   const dir = stopCounterDir();
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -39,9 +41,35 @@ function counterFile(sessionId) {
   } catch {
     return null;
   }
-  // session_id is hook input: hashed, so it can never shape a path.
-  const key = crypto.createHash('sha256').update(`${ROOT}\0${sessionId}`).digest('hex').slice(0, 32);
-  return path.join(dir, `${key}.json`);
+  return dir;
+}
+
+/** The counter file of this session, or null. session_id is hook input: hashed, so it can never shape a path. */
+function counterFile(sessionId) {
+  const dir = privateDir();
+  return dir && path.join(dir, `${crypto.createHash('sha256').update(`${ROOT}\0${sessionId}`).digest('hex').slice(0, 32)}.json`);
+}
+
+/**
+ * Appends "<UTC time> sessione=<sha256 of session_id> stop esaurito ROSSO" to stop-rosso.log in the private folder:
+ * a run without a person (claude -p) leaves a trace a pipeline can read after it. No repo path, no output, no id.
+ * ponytail: the log only grows, one short line per give-up; rotate it when that ever matters.
+ */
+function logGiveUp(sessionId) {
+  const dir = privateDir();
+  if (!dir) return;
+  const file = path.join(dir, 'stop-rosso.log');
+  try {
+    if (isLink(file)) return;
+    const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | NOFOLLOW, 0o600);
+    try {
+      fs.writeSync(fd, `${new Date().toISOString()} sessione=${crypto.createHash('sha256').update(sessionId).digest('hex')} stop esaurito ROSSO\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    // The systemMessage still reaches the human of an attended session.
+  }
 }
 
 function readAttempts(file) {
@@ -87,7 +115,7 @@ function changedFiles() {
 }
 
 /** Every reason to block, as text for the model; empty when the turn may end. */
-function problems(config) {
+function problems(config, skipCheck) {
   const found = [];
   const changed = changedFiles();
   if (!changed) {
@@ -107,6 +135,7 @@ function problems(config) {
       found.push(`Il diff indebolisce i controlli:\n${fence(weak.map(formatFinding).join('\n'), config.output)}\nTogli il marcatore e correggi il codice o il test. Se non l'hai aggiunto tu: ${NOT_YOURS.toLowerCase()}`);
     }
   }
+  if (skipCheck) return found;
   const run = runProgram(config.check.argv, { root: ROOT, allowed: allowedPrograms(config), timeoutMs: timeLeft(DEADLINE) });
   if (run.status !== 0) {
     found.push(`Check unico ROSSO (${config.check.argv.join(' ')}):\n${fence(failedSteps(run.output), config.output)}\nCorreggi il codice, non il check.`);
@@ -125,13 +154,13 @@ try {
     if (!(error instanceof ConfigError)) throw error;
     found = [`${error.message}\nSenza configurazione il check non parte: è ROSSO. Chiedi all'umano di correggerla.`];
   }
-  if (config?.stop.allowUnattendedSkip && process.env.HARNESS_NO_STOP_CHECK === '1') {
-    const notice = 'agent-harness: check allo Stop SALTATO (run non presidiata: stop.allowUnattendedSkip e HARNESS_NO_STOP_CHECK=1).';
+  const skipCheck = Boolean(config?.stop.allowUnattendedSkip && process.env.HARNESS_NO_STOP_CHECK === '1');
+  if (skipCheck) {
+    const notice = 'agent-harness: check unico allo Stop SALTATO (run non presidiata: stop.allowUnattendedSkip e HARNESS_NO_STOP_CHECK=1). File protetti e indebolimenti restano controllati.';
     console.log(notice);
     say(notice);
-    process.exit(0);
   }
-  found ??= problems(config);
+  found ??= problems(config, skipCheck);
 } catch (error) {
   // Only a code: an unexpected message may carry an absolute path or a value from the environment.
   found = [`Errore interno nel check allo Stop (${error instanceof SyntaxError ? 'JSON' : error.code ?? error.name}): il check è da considerare ROSSO. Chiedi all'umano di lanciare /agent-harness:verify.`];
@@ -146,6 +175,7 @@ const max = config?.stop.maxAttempts ?? 3;
 const attempts = (hook.stop_hook_active === true ? readAttempts(file) : 0) + 1;
 if (attempts > max) {
   if (file) fs.rmSync(file, { force: true });
+  logGiveUp(String(hook.session_id ?? ''));
   const message = `agent-harness: check ROSSO, mi fermo dopo ${max} tentativi. Serve un umano: lancia il check e guarda il diff.`;
   console.log(JSON.stringify({ systemMessage: message }));
   say(message);

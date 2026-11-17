@@ -327,7 +327,7 @@ test('stop: green and clean lets the turn end silently', (t) => {
 test('stop: a red check blocks with only the failed step, then lets go at the cap and tells the human', (t) => {
   const repo = makeRepo(t);
   const id = sessionId();
-  const env = { FAKE_CHECK: 'red' };
+  const env = { FAKE_CHECK: 'red', ...isolated(tempDir(t, 'agent-harness-tmp-')) };
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     const r = stop(repo, { active: attempt > 1, id, env });
     assert.equal(r.status, 2, `attempt ${attempt}`);
@@ -344,15 +344,17 @@ test('stop: a red check blocks with only the failed step, then lets go at the ca
 test('stop: a rewritten counter can only bring the RED message forward, never hide it', (t) => {
   const repo = makeRepo(t);
   const id = sessionId();
-  assert.equal(stop(repo, { id, env: { FAKE_CHECK: 'red' } }).status, 2);
-  fs.writeFileSync(counterOf(repo, id), JSON.stringify({ attempts: 999 }));
-  const early = stop(repo, { active: true, id, env: { FAKE_CHECK: 'red' } });
+  const tmp = tempDir(t, 'agent-harness-tmp-');
+  const env = { FAKE_CHECK: 'red', ...isolated(tmp) };
+  assert.equal(stop(repo, { id, env }).status, 2);
+  fs.writeFileSync(counterOf(repo, id, tmp), JSON.stringify({ attempts: 999 }));
+  const early = stop(repo, { active: true, id, env });
   assert.equal(early.status, 0);
   assert.match(early.stdout, /ROSSO/);
-  fs.writeFileSync(counterOf(repo, id), 'garbage');
-  assert.equal(stop(repo, { active: true, id, env: { FAKE_CHECK: 'red' } }).status, 2);
-  fs.writeFileSync(counterOf(repo, id), JSON.stringify({ attempts: -5 }));
-  assert.equal(stop(repo, { active: true, id, env: { FAKE_CHECK: 'red' } }).status, 2);
+  fs.writeFileSync(counterOf(repo, id, tmp), 'garbage');
+  assert.equal(stop(repo, { active: true, id, env }).status, 2);
+  fs.writeFileSync(counterOf(repo, id, tmp), JSON.stringify({ attempts: -5 }));
+  assert.equal(stop(repo, { active: true, id, env }).status, 2);
 });
 
 test('stop: an added skip marker blocks even with a green check', (t) => {
@@ -463,6 +465,56 @@ test('stop: the unattended skip needs both the config flag and the variable, and
   assert.match(r.stdout, /SALTATO/);
   assert.match(r.stderr, /SALTATO/);
   assert.equal(stop(both, { env: { FAKE_CHECK: 'red', HARNESS_NO_STOP_CHECK: '' } }).status, 2, 'only the config flag');
+});
+
+test('stop: the unattended skip skips only the check; a protected file or a weakening still blocks', (t) => {
+  const env = { FAKE_CHECK: 'red', HARNESS_NO_STOP_CHECK: '1' };
+  const weakened = makeRepo(t, { config: baseConfig({ stop: { allowUnattendedSkip: true } }) });
+  write(weakened, 'src/a.test.ts', `${'it'}.only('x', () => {});\n`);
+  const r = stop(weakened, { env });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /SALTATO/);
+  assert.match(r.stderr, /indebolisce[\s\S]*src\/a\.test\.ts:1/);
+  assert.doesNotMatch(r.stderr, /Check unico ROSSO/, 'the check itself is the only thing skipped');
+  const touched = makeRepo(t, { config: baseConfig({ stop: { allowUnattendedSkip: true } }) });
+  write(touched, 'tsconfig.json', '{"compilerOptions":{"strict":false}}\n');
+  assert.equal(stop(touched, { env }).status, 2);
+});
+
+test('stop: giving up RED leaves a durable line without content: time, hashed session, outcome', (t) => {
+  const repo = makeRepo(t);
+  const tmp = tempDir(t, 'agent-harness-tmp-');
+  const env = { FAKE_CHECK: 'red', ...isolated(tmp) };
+  const id = sessionId();
+  for (let attempt = 1; attempt <= 3; attempt += 1) assert.equal(stop(repo, { active: attempt > 1, id, env }).status, 2);
+  const log = path.join(stopCounterDir({ tmp, runtime: tmp }), 'stop-rosso.log');
+  assert.ok(!fs.existsSync(log), 'a blocked turn is not a give-up');
+  assert.equal(stop(repo, { active: true, id, env }).status, 0);
+  const hash = crypto.createHash('sha256').update(id).digest('hex');
+  const lines = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], new RegExp(`^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z sessione=${hash} stop esaurito ROSSO$`));
+  assert.ok(!lines[0].includes(id) && !lines[0].includes(repo), 'the line names neither the session nor the repo');
+  if (!WIN) assert.equal(fs.statSync(log).mode & 0o777, 0o600);
+  const other = sessionId();
+  for (let attempt = 1; attempt <= 4; attempt += 1) stop(repo, { active: attempt > 1, id: other, env });
+  assert.equal(fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length, 2, 'lines are appended');
+});
+
+test('stop: the give-up log is never written through a link', (t) => {
+  const repo = makeRepo(t);
+  const tmp = tempDir(t, 'agent-harness-tmp-');
+  const env = { FAKE_CHECK: 'red', ...isolated(tmp) };
+  fs.mkdirSync(stopCounterDir({ tmp, runtime: tmp }), { recursive: true, mode: 0o700 });
+  const victim = write(tempDir(t), 'victim.txt', 'untouched\n');
+  try {
+    fs.symlinkSync(victim, path.join(stopCounterDir({ tmp, runtime: tmp }), 'stop-rosso.log'), 'file');
+  } catch (error) {
+    return t.skip(`cannot create a file link here: ${error.code}`);
+  }
+  const id = sessionId();
+  for (let attempt = 1; attempt <= 4; attempt += 1) stop(repo, { active: attempt > 1, id, env });
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'untouched\n');
 });
 
 test('stop: a check that does not start, a broken config or broken input is red', (t) => {

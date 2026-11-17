@@ -652,6 +652,11 @@ async function dynamicProbes(root, config) {
     installProbeConfig(box, config);
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== 'HARNESS_NO_STOP_CHECK'));
     env.CLAUDE_PROJECT_DIR = box.dir;
+    // The Stop probe gives up RED on purpose: its counters and its give-up line stay in the copy, out of the
+    // stop-rosso.log a pipeline of the user reads.
+    const tmp = path.join(box.base, 'tmp');
+    fs.mkdirSync(tmp, { mode: 0o700 });
+    Object.assign(env, { TMP: tmp, TEMP: tmp, TMPDIR: tmp, XDG_RUNTIME_DIR: tmp });
     if (has('guard.mjs')) await probeGuard(box, config, env);
     if (has('file-check.mjs')) await probeFileCheck(box, env);
     if (has('pre-commit.mjs') && isRegularFile(root, '.githooks/pre-commit')) probePreCommit(box);
