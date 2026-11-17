@@ -9,7 +9,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ConfigError, GIT_SCAN_CONFIG, ROOT, allowedPrograms, canonical, committedFiles, failedSteps, fence, globMatch, hookDeadline, loadConfig, protectionRules, readHookInput, runProgram, sanitize, STATUS_FILE, stopCounterDir, timeLeft } from './lib.mjs';
+import { ConfigError, ROOT, allowedPrograms, canonical, committedFiles, failedSteps, fence, gitScanConfig, globMatch, hookDeadline, loadConfig, protectionRules, readHookInput, runProgram, sanitize, STATUS_FILE, stopCounterDir, timeLeft } from './lib.mjs';
 import { workingTreeFindings, formatFinding } from './weakening.mjs';
 
 // git and the check share one budget that ends before the hook timeout in settings.json: a check that runs out of
@@ -78,7 +78,7 @@ function writeAttempts(file, attempts) {
  * detection: a protected file moved away with git mv is listed by its old name too.
  */
 function changedFiles() {
-  const git = (args) => runProgram(['git', ...GIT_SCAN_CONFIG, ...args], { root: ROOT, allowed: new Set(['git']), timeoutMs: timeLeft(DEADLINE, GIT_CAP_MS) });
+  const git = (args) => runProgram(['git', ...gitScanConfig(ROOT), ...args], { root: ROOT, allowed: new Set(['git']), timeoutMs: timeLeft(DEADLINE, GIT_CAP_MS) });
   if (git(['rev-parse', '--verify', '-q', 'HEAD']).status !== 0) return null;
   const tracked = git(['diff', '--name-only', '-z', '--no-renames', 'HEAD']);
   const untracked = git(['ls-files', '--others', '--exclude-standard', '-z']);

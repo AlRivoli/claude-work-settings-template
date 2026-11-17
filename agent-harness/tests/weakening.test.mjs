@@ -193,6 +193,35 @@ for (const config of [['diff.dstPrefix', '.claude/hooks/'], ['diff.srcPrefix', '
   });
 }
 
+// LOW-2: core.worktree in the repo config points git at another folder. A clean copy there would hide the real tree
+// from the scan while the check runs on it: the scanners pin the work tree to the root they are given.
+test('weakening: core.worktree pointing at a clean copy does not blind the working-tree scan', (t) => {
+  const repo = makeRepo(t, { files: { 'src/a.test.ts': "test('x', () => {});\n" } });
+  const clean = tempDir(t);
+  write(clean, 'src/a.test.ts', "test('x', () => {});\n");
+  write(repo, 'src/a.test.ts', `test('x', () => {});\n${'it'}.only('y', () => {});\n`);
+  write(repo, 'src/b.test.ts', `${'it'}.only('z', () => {});\n`);
+  assert.equal(git(repo, 'config', 'core.worktree', clean).status, 0);
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line}`), ['src/a.test.ts:2', 'src/b.test.ts:1']);
+});
+
+test('weakening: in a linked worktree the scan reads that worktree, with or without core.worktree set', (t) => {
+  const repo = makeRepo(t, { files: { 'src/a.test.ts': "test('x', () => {});\n" } });
+  const linked = path.join(tempDir(t), 'linked');
+  if (git(repo, 'worktree', 'add', '-q', '--detach', linked).status !== 0) return t.skip('git worktree not available');
+  t.after(() => git(repo, 'worktree', 'remove', '--force', linked));
+  assert.ok(fs.statSync(path.join(linked, '.git')).isFile(), 'a linked worktree has a .git file');
+  write(linked, 'src/a.test.ts', `test('x', () => {});\n${'it'}.only('y', () => {});\n`);
+  write(linked, 'src/b.test.ts', `${'it'}.only('z', () => {});\n`);
+  const expected = ['src/a.test.ts:2', 'src/b.test.ts:1'];
+  assert.deepEqual(workingTreeFindings(linked).map((f) => `${f.file}:${f.line}`), expected);
+  assert.deepEqual(workingTreeFindings(repo), [], 'the main worktree is unchanged');
+  const clean = tempDir(t);
+  write(clean, 'src/a.test.ts', "test('x', () => {});\n");
+  assert.equal(git(linked, 'config', 'core.worktree', clean).status, 0);
+  assert.deepEqual(workingTreeFindings(linked).map((f) => `${f.file}:${f.line}`), expected);
+});
+
 test('weakening: a diff header without the b/ prefix cannot be judged and throws; a quoted name is read', () => {
   assert.throws(() => scanDiff(`diff --git x/a.ts y/a.ts\n+++ y/a.ts\n@@ -1,0 +1,1 @@\n+${'it'}.only('x')\n`), /diff/);
   const quoted = scanDiff(`diff --git "a/sp\\"x.test.ts" "b/sp\\"x.test.ts"\n+++ "b/sp\\"x.test.ts"\n@@ -1,0 +1,1 @@\n+${'it'}.only('x')\n`);

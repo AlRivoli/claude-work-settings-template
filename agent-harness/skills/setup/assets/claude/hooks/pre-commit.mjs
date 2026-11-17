@@ -4,7 +4,7 @@
 // Time O(staged lines + per-file checks); the checks run without fix, so the staged content is not changed.
 import fs from 'node:fs';
 import path from 'node:path';
-import { ConfigError, GIT_SCAN_CONFIG, ROOT, allowedPrograms, canonical, fence, isEnvSecret, loadConfig, readDiff, runProgram, sanitize, withFile } from './lib.mjs';
+import { ConfigError, ROOT, allowedPrograms, canonical, fence, gitScanConfig, isEnvSecret, loadConfig, readDiff, runProgram, sanitize, withFile } from './lib.mjs';
 
 // Shapes of real credentials. Built to be specific: a false positive here teaches people to use --no-verify.
 export const SECRET_PATTERNS = [
@@ -21,7 +21,7 @@ export const SECRET_PATTERNS = [
 const KEY_FILE = /(?:^|\/)(?:id_(?:rsa|dsa|ecdsa|ed25519)|[^/]*\.(?:pem|key|p12|pfx|jks|keystore))$/;
 const CHECK_TIMEOUT_MS = 30_000;
 
-const git = (args) => runProgram(['git', ...GIT_SCAN_CONFIG, ...args], { root: ROOT, allowed: new Set(['git']), timeoutMs: 60_000 });
+const git = (args) => runProgram(['git', ...gitScanConfig(ROOT), ...args], { root: ROOT, allowed: new Set(['git']), timeoutMs: 60_000 });
 
 /** "file:line: kind" for every added line of a staged diff that looks like a credential. */
 export function secretsInDiff(diff) {

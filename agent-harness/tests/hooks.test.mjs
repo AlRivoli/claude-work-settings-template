@@ -328,6 +328,19 @@ for (const [from, to] of [['.claude/settings.json', '.claude/settings.off'], ['.
   });
 }
 
+test('stop: core.worktree pointing at a clean copy hides neither a protected file nor a weakening', (t) => {
+  const repo = makeRepo(t);
+  const clean = tempDir(t);
+  for (const rel of ['tsconfig.json', 'src/app.ts']) write(clean, rel, fs.readFileSync(path.join(repo, ...rel.split('/'))));
+  write(repo, 'tsconfig.json', '{"compilerOptions":{"strict":false}}\n');
+  write(repo, 'src/b.test.ts', `${'it'}.only('z', () => {});\n`);
+  assert.equal(git(repo, 'config', 'core.worktree', clean).status, 0);
+  const r = stop(repo);
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /File protetti diversi da HEAD[\s\S]*tsconfig\.json/);
+  assert.match(r.stderr, /indebolisce[\s\S]*src\/b\.test\.ts:1/);
+});
+
 test('stop: the unattended skip needs both the config flag and the variable, and is announced', (t) => {
   const red = { FAKE_CHECK: 'red', HARNESS_NO_STOP_CHECK: '1' };
   const onlyVariable = makeRepo(t);

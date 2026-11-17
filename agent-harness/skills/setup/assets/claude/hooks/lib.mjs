@@ -526,8 +526,13 @@ export function runProgram(argv, { root = ROOT, allowed, timeoutMs = 120_000 } =
  */
 export const DIFF_FLAGS = ['-U0', '--no-color', '--no-ext-diff', '--text', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/'];
 
-/** git options, before the subcommand, for the scanners' calls: plain paths, and no prefix games from the config. */
-export const GIT_SCAN_CONFIG = ['-c', 'core.quotepath=off', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false'];
+/**
+ * git options, before the subcommand, for the scanners' calls in `root`: plain paths, no prefix games from the config,
+ * and the work tree pinned to `root`. core.worktree in the repo config could otherwise point git at a clean copy
+ * while the check runs on the real tree. --work-tree leaves the git dir to discovery, which also finds the .git file
+ * of a linked worktree. Absolute: git runs with `root` as its cwd, so a relative one would point inside itself.
+ */
+export const gitScanConfig = (root) => ['-c', 'core.quotepath=off', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', `--work-tree=${path.resolve(root)}`];
 
 /**
  * The diff a scanner reads, and the files it could not read. `revArgs` are what follows `git diff`: "HEAD",
@@ -537,7 +542,7 @@ export const GIT_SCAN_CONFIG = ['-c', 'core.quotepath=off', '-c', 'diff.noprefix
  * Throws when git cannot answer for any other reason.
  */
 export function readDiff(root, revArgs, deadline = Infinity) {
-  const diff = (args) => runProgram(['git', ...GIT_SCAN_CONFIG, 'diff', ...revArgs, ...args], { root, allowed: new Set(['git']), timeoutMs: timeLeft(deadline, 60_000) });
+  const diff = (args) => runProgram(['git', ...gitScanConfig(root), 'diff', ...revArgs, ...args], { root, allowed: new Set(['git']), timeoutMs: timeLeft(deadline, 60_000) });
   const whole = diff(DIFF_FLAGS);
   if (whole.status === 0) return { text: whole.output, tooLarge: [] };
   if (whole.code !== 'ENOBUFS') throw new Error('git diff failed');
