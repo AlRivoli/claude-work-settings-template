@@ -338,15 +338,18 @@ export const isEnvSecret = (base) => base.startsWith('.env') && !ENV_READABLE.ha
 /** Secret names a search glob is tested against: if a wildcard reaches one, the search can read it. */
 export const ENV_PROBES = ['.env', '.env.bak', '.env.x', '.env.local', '.env.x.local', '.env.production', '.env.development', '.envrc'];
 
+/** Private keys and keystores, denied to Read and Edit by setup (S7) and kept out of a Grep by GREP_SECRET_EXCLUDES. */
+export const KEY_NAMES = ['*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'];
+
 /**
- * Negated ripgrep globs that keep every name isEnvSecret() flags out of a Grep, whatever the earlier globs include:
- * in ripgrep the last glob that matches decides. ripgrep globs are case-sensitive, Windows too, and have no "except":
- * letters become [eE] classes, and each readable template is carved out letter by letter. A name that leaves every
- * template at some letter, stops short of one or goes past one ("example.bak", "example.") is excluded. O(total
- * length of the template names) globs, built once.
+ * Negated ripgrep globs that keep every name isEnvSecret() flags, and every KEY_NAMES file, out of a Grep, whatever
+ * the earlier globs include: in ripgrep the last glob that matches decides. ripgrep globs are case-sensitive, Windows
+ * too, and have no "except": letters become [eE] classes, and each readable template is carved out letter by letter.
+ * A name that leaves every template at some letter, stops short of one or goes past one ("example.bak", "example.")
+ * is excluded. O(total length of the names) globs, built once.
  */
-export const ENV_GREP_EXCLUDES = (() => {
-  const letter = (c) => `[${c}${c.toUpperCase()}]`;
+export const GREP_SECRET_EXCLUDES = (() => {
+  const letter = (c) => (/[a-z]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : c === '.' ? '[.]' : c);
   const env = `[.]${[...'env'].map(letter).join('')}`;
   const globs = [env, `${env}[!.]*`];
   const carve = (prefix, rests) => {
@@ -356,6 +359,7 @@ export const ENV_GREP_EXCLUDES = (() => {
     for (const c of next) carve(prefix + letter(c), rests.filter((r) => r[0] === c).map((r) => r.slice(1)));
   };
   carve(`${env}[.]`, [...ENV_READABLE].map((name) => name.slice('.env.'.length)));
+  for (const name of KEY_NAMES) globs.push([...name].map(letter).join(''));
   return globs.map((g) => `!${g}`);
 })();
 

@@ -30,7 +30,7 @@ Ogni strato chiude un modo preciso in cui l'agente sbaglia. `apply-layer.mjs <N>
   - Le run non presidiate saltano lo Stop solo con due consensi: `stop.allowUnattendedSkip: true` e `HARNESS_NO_STOP_CHECK=1`.
   - Un file di test cancellato, o rinominato con un nome che il runner non raccoglie (`a.test.ts.off`), conta come asserzioni tolte. Il conto si fa su tutto il diff: test spostati in un altro file di test vanno in pari e passano; una perdita netta è lo stesso risultato di un file svuotato. Cancellare test apposta lo approva una persona.
 - **S7.** Le regole `deny` nominano le varianti di `.env` una per una, così `.env.example`, `.env.sample` e `.env.template` restano leggibili. L'hook di lettura nega ogni altra variante agli strumenti Read, Grep e Glob.
-  - Un glob di Grep fa leggere a ripgrep anche i file nascosti e ignorati: l'hook aggiunge in coda le esclusioni dei `.env` (`allow` dentro il progetto, `ask` fuori) e nega un glob fatto solo di `*`.
+  - Un glob di Grep fa leggere a ripgrep anche i file nascosti e ignorati: l'hook aggiunge in coda le esclusioni dei `.env` e delle chiavi private delle regole `deny` (`allow` dentro il progetto, `ask` fuori) e nega un glob fatto solo di `*`.
   - Limite: una ricerca senza glob non nomina il file, lì decide il `.gitignore`. Due hook che riscrivono la stessa chiamata Grep non hanno un comportamento documentato: l'harness ne registra uno solo.
 - **S8.** Lo attiva l'umano con `git config core.hooksPath .githooks`. In un worktree collegato quella configurazione è condivisa: decide l'umano.
 - **S9.**

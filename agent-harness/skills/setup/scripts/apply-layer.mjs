@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOOK_TIMEOUT_S, expandBraces, protectionRules, resolveProgram, validateConfig } from '../assets/claude/hooks/lib.mjs';
+import { HOOK_TIMEOUT_S, KEY_NAMES, expandBraces, protectionRules, resolveProgram, validateConfig } from '../assets/claude/hooks/lib.mjs';
 
 const ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
 const asset = (rel) => fs.readFileSync(path.join(ASSETS, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -42,7 +42,8 @@ const WRITE_MATCHER = 'Edit|Write|MultiEdit|NotebookEdit';
 // Claude Code a deny beats any allow. guard.mjs denies the variants not listed here to the read tools.
 export const ENV_SECRET_NAMES = ['.env', '.env.local', '.env.*.local', '.env.keys', '.env.me', '.env.vault', '.env.dev', '.env.development',
   '.env.test', '.env.ci', '.env.e2e', '.env.qa', '.env.uat', '.env.stage', '.env.staging', '.env.preprod', '.env.prod', '.env.production', '.envrc'];
-export const KEY_NAMES = ['*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'];
+// Defined next to the read guard, which keeps the same names out of a Grep glob.
+export { KEY_NAMES };
 export const denyRules = () =>
   ['Read', 'Edit'].flatMap((tool) => ['./', '**/'].flatMap((prefix) => [...ENV_SECRET_NAMES, ...KEY_NAMES].map((name) => `${tool}(${prefix}${name})`)));
 

@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { ENV_GREP_EXCLUDES, stopCounterDir } from '../skills/setup/assets/claude/hooks/lib.mjs';
+import { GREP_SECRET_EXCLUDES, stopCounterDir } from '../skills/setup/assets/claude/hooks/lib.mjs';
+import { ENV_SECRET_NAMES, KEY_NAMES } from '../skills/setup/scripts/apply-layer.mjs';
 import { WIN, baseConfig, git, makeRepo, runHook, sessionId, tempDir, write, write$ } from './helpers.mjs';
 
 const denied = (r) => r.status === 2 && /agent-harness/.test(r.stderr);
@@ -487,7 +488,7 @@ for (const glob of ['*.old', '*.backup', '*.orig', '*.save', '*.keys', '*.vault'
     const out = rewrite(grepIn(makeRepo(t), { glob }));
     assert.ok(out, `${glob} was not rewritten`);
     assert.equal(out.hookEventName, 'PreToolUse');
-    assert.equal(out.updatedInput.glob, `${glob} ${ENV_GREP_EXCLUDES.join(' ')}`);
+    assert.equal(out.updatedInput.glob, `${glob} ${GREP_SECRET_EXCLUDES.join(' ')}`);
   });
 }
 
@@ -496,7 +497,7 @@ test('read guard: the rewritten Grep input echoes every other field unchanged', 
   const input = { pattern: 'KEY', path: 'src', glob: '*.old', output_mode: 'content', '-i': true, '-n': true, '-A': 2, '-B': 1, '-C': 3, type: 'ts', head_limit: 10, offset: 2, multiline: false };
   const out = rewrite(grepIn(repo, input));
   assert.ok(out);
-  assert.deepEqual(out.updatedInput, { ...input, glob: `*.old ${ENV_GREP_EXCLUDES.join(' ')}` });
+  assert.deepEqual(out.updatedInput, { ...input, glob: `*.old ${GREP_SECRET_EXCLUDES.join(' ')}` });
 });
 
 test('read guard: a rewritten Grep inside the project is "allow", outside or without a known folder it is "ask"', (t) => {
@@ -516,26 +517,28 @@ test('read guard: a Grep glob made only of negated pieces is left as it is', (t)
   for (const glob of ['!*.ts', '!dist/**,!*.min.js', '!node_modules/** !*.lock']) assert.ok(silent(grepIn(repo, { glob })), glob);
 });
 
-test('read guard: the .env negations keep out every secret name and leave the three templates readable', () => {
+test('read guard: the Grep negations keep out every secret name and every name of the deny list, and leave the templates readable', () => {
   // Each negation read as ripgrep reads a glob without "/", case-sensitive: "*", "?", "[…]", "[!…]". The ripgrep test
   // below runs the real thing when rg is on PATH.
   const asRegExp = (glob) => new RegExp(`^${glob.replace(/\[!/g, '[^').replace(/\*/g, '.*').replace(/\?/g, '.')}$`);
-  const excluded = (name) => ENV_GREP_EXCLUDES.some((g) => asRegExp(g.slice(1)).test(name));
-  for (const name of ['.env', '.ENV', '.env.bak', '.Env.prod', '.env.keys', '.env.me', '.envrc', '.env-x', '.env.', '.env.e', '.env.exampl', '.env.examplex', '.env.example.bak', '.ENV.LOCAL', '.env.Sample2', '.env.templat']) {
+  const excluded = (name) => GREP_SECRET_EXCLUDES.some((g) => asRegExp(g.slice(1)).test(name));
+  // The deny rules written by setup: a name added there and not here would come back through a Grep glob.
+  const denyListed = [...ENV_SECRET_NAMES, ...KEY_NAMES].map((n) => n.replace(/\*/g, 'x'));
+  for (const name of [...denyListed, ...denyListed.map((n) => n.toUpperCase()), '.env.bak', '.Env.prod', '.envrc', '.env-x', '.env.', '.env.e', '.env.exampl', '.env.examplex', '.env.example.bak', '.env.Sample2', '.env.templat', 'Server.Key']) {
     assert.ok(excluded(name), `${name} is not excluded`);
   }
-  for (const name of ['.env.example', '.ENV.Example', '.env.sample', '.env.template', 'a.ts', 'env.ts', 'x.env']) assert.ok(!excluded(name), `${name} is excluded`);
+  for (const name of ['.env.example', '.ENV.Example', '.env.sample', '.env.template', 'a.ts', 'env.ts', 'x.env', 'id_rsa.pub', 'pem.ts', 'monkey.ts', 'keys.json']) assert.ok(!excluded(name), `${name} is excluded`);
 });
 
-test('read guard: with the rewritten glob, ripgrep returns no hidden, gitignored .env file', (t) => {
+test('read guard: with the rewritten glob, ripgrep returns no hidden, gitignored .env or key file', (t) => {
   if (spawnSync('rg', ['--version'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }).status !== 0) return t.skip('rg not on PATH');
   const dir = tempDir(t);
   git(dir, 'init', '-q');
-  const secrets = ['.env', '.env.bak', '.Env.prod', '.env.keys', '.envrc', '.env.example.bak', 'sub/.env.old'];
+  const secrets = ['.env', '.env.bak', '.Env.prod', '.env.keys', '.envrc', '.env.example.bak', 'sub/.env.old', 'server.key', 'certs/a.PEM', 'sub/id_rsa'];
   for (const name of [...secrets, '.env.example', '.env.sample', 'a.ts', 'b.old']) write(dir, name, 'HARNESS_PROBE\n');
-  write(dir, '.gitignore', '.env*\n*.old\n');
-  for (const glob of ['*', '*.old', '*.bak *.prod', '*.ts,*', '{*.ts,*}', '**/*']) {
-    const pieces = `${glob} ${ENV_GREP_EXCLUDES.join(' ')}`.split(/\s+/).filter(Boolean).flatMap((p) => (p.includes('{') ? [p] : p.split(',').filter(Boolean)));
+  write(dir, '.gitignore', '.env*\n*.old\n*.key\n*.PEM\nid_rsa\n');
+  for (const glob of ['*', '*.old', '*.bak *.prod', '*.ts,*', '{*.ts,*}', '**/*', '*.key', '*.PEM', 'id_*']) {
+    const pieces = `${glob} ${GREP_SECRET_EXCLUDES.join(' ')}`.split(/\s+/).filter(Boolean).flatMap((p) => (p.includes('{') ? [p] : p.split(',').filter(Boolean)));
     const r = spawnSync('rg', ['-l', ...pieces.flatMap((p) => ['--glob', p]), 'HARNESS_PROBE', '.'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
     const found = r.stdout.split(/\r?\n/).filter(Boolean).map((f) => f.replace(/\\/g, '/').replace(/^\.\//, ''));
     assert.deepEqual(found.filter((f) => secrets.includes(f)), [], `${glob}: ${found.join(', ')}`);

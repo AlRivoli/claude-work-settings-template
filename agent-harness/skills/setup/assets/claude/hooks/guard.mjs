@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  ConfigError, ENV_GREP_EXCLUDES, ENV_PROBES, GIT_REASON, ROOT, WRITE_TOOLS, canonical, expandBraces, globMatch, hookDeadline, inGitFolder, isEnvSecret, isInside, loadConfig, protectionReason, readHookInput, resolveTarget, sanitize, sessionCwd,
+  ConfigError, GREP_SECRET_EXCLUDES, ENV_PROBES, GIT_REASON, ROOT, WRITE_TOOLS, canonical, expandBraces, globMatch, hookDeadline, inGitFolder, isEnvSecret, isInside, loadConfig, protectionReason, readHookInput, resolveTarget, sanitize, sessionCwd,
 } from './lib.mjs';
 
 // Taken at start: Node startup and the config load count against the hook timeout too.
@@ -51,7 +51,7 @@ const onlyStars = (piece) => expandBraces(piece).some((alt) => /^[*/\\]+$/.test(
 
 /**
  * Grep hands each piece of its glob to ripgrep as its own --glob, and a matching --glob includes hidden and
- * gitignored files: "*.old" reads ".env.old". The same input comes back with ENV_GREP_EXCLUDES appended, one piece
+ * gitignored files: "*.old" reads ".env.old", "*.key" a private key. The same input comes back with GREP_SECRET_EXCLUDES appended, one piece
  * each: in ripgrep the last glob that matches wins. updatedInput replaces the whole input, so every field is echoed.
  *
  * "allow" auto-approves the call, so it is given only where reads are allowed anyway: a search whose folder (path,
@@ -71,8 +71,8 @@ function grepRewrite(input, cwd) {
   const output = {
     hookEventName: 'PreToolUse',
     permissionDecision: inside ? 'allow' : 'ask',
-    permissionDecisionReason: 'agent-harness: al glob della ricerca sono state aggiunte le esclusioni dei file .env, che altrimenti verrebbero letti anche se ignorati da git.',
-    updatedInput: { ...input, glob: `${input.glob} ${ENV_GREP_EXCLUDES.join(' ')}` },
+    permissionDecisionReason: 'agent-harness: al glob della ricerca sono state aggiunte le esclusioni dei file .env e delle chiavi private, che altrimenti verrebbero letti anche se ignorati da git.',
+    updatedInput: { ...input, glob: `${input.glob} ${GREP_SECRET_EXCLUDES.join(' ')}` },
   };
   // Written synchronously: process.exit() must not cut a pipe write short.
   fs.writeSync(1, `${JSON.stringify({ hookSpecificOutput: output })}\n`);
