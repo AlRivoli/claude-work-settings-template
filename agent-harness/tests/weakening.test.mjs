@@ -205,7 +205,7 @@ test('weakening: core.worktree pointing at a clean copy does not blind the worki
   assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line}`), ['src/a.test.ts:2', 'src/b.test.ts:1']);
 });
 
-test('weakening: in a linked worktree the scan reads that worktree, with or without core.worktree set', (t) => {
+test('weakening: in a linked worktree the scan reads that worktree, also with core.worktree set in its own config', (t) => {
   const repo = makeRepo(t, { files: { 'src/a.test.ts': "test('x', () => {});\n" } });
   const linked = path.join(tempDir(t), 'linked');
   if (git(repo, 'worktree', 'add', '-q', '--detach', linked).status !== 0) return t.skip('git worktree not available');
@@ -218,7 +218,10 @@ test('weakening: in a linked worktree the scan reads that worktree, with or with
   assert.deepEqual(workingTreeFindings(repo), [], 'the main worktree is unchanged');
   const clean = tempDir(t);
   write(clean, 'src/a.test.ts', "test('x', () => {});\n");
-  assert.equal(git(linked, 'config', 'core.worktree', clean).status, 0);
+  // A plain "git config" here writes the shared config, which a linked worktree does not take core.worktree from:
+  // the per-worktree config does.
+  assert.equal(git(linked, 'config', 'extensions.worktreeConfig', 'true').status, 0);
+  assert.equal(git(linked, 'config', '--worktree', 'core.worktree', clean).status, 0);
   assert.deepEqual(workingTreeFindings(linked).map((f) => `${f.file}:${f.line}`), expected);
 });
 
