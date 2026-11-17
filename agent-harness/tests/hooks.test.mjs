@@ -317,6 +317,17 @@ test('stop: a protected file that differs from HEAD blocks; the audit status and
   assert.equal(stop(repo).status, 2, 'a committed migration changed');
 });
 
+// LOW-1: with rename detection, "git diff --name-only HEAD" lists only the new name of a protected file moved away.
+for (const [from, to] of [['.claude/settings.json', '.claude/settings.off'], ['.github/workflows/ci.yml', '.github/ci.yml.off']]) {
+  test(`stop: a protected file moved away with git mv (${from}) blocks`, (t) => {
+    const repo = makeRepo(t, { files: { [from]: '{"x": 1}\n' } });
+    assert.equal(git(repo, 'mv', from, to).status, 0);
+    const r = stop(repo);
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, new RegExp(`File protetti diversi da HEAD[\\s\\S]*${from.replace(/[.]/g, '\\.')}`));
+  });
+}
+
 test('stop: the unattended skip needs both the config flag and the variable, and is announced', (t) => {
   const red = { FAKE_CHECK: 'red', HARNESS_NO_STOP_CHECK: '1' };
   const onlyVariable = makeRepo(t);
