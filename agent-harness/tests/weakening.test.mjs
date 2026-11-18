@@ -325,6 +325,23 @@ for (const config of [['diff.dstPrefix', '.claude/hooks/'], ['diff.srcPrefix', '
   });
 }
 
+// M-2: an index entry marked assume-unchanged or skip-worktree hides its edits from git diff; core.ignoreStat marks
+// every entry assume-unchanged. Each such file is a finding: the scan cannot see it.
+test('weakening: a file hidden by assume-unchanged, skip-worktree or core.ignoreStat is a finding, never a silent pass', (t) => {
+  for (const hide of [['update-index', '--assume-unchanged', 'src/a.test.ts'], ['update-index', '--skip-worktree', 'src/a.test.ts'], null]) {
+    const repo = makeRepo(t, { files: { 'src/a.test.ts': "test('a', () => { expect(1).toBe(1); });\n" } });
+    if (hide) assert.equal(git(repo, ...hide).status, 0);
+    else {
+      git(repo, 'config', 'core.ignoreStat', 'true');
+      git(repo, 'update-index', '--really-refresh');
+    }
+    write(repo, 'src/a.test.ts', `${'test'}.skip('a', () => {});\n`);
+    const found = workingTreeFindings(repo).filter((f) => f.file === 'src/a.test.ts');
+    assert.equal(found.length, 1, `${hide?.[1] ?? 'core.ignoreStat'}: ${JSON.stringify(found)}`);
+    assert.match(found[0].reason, /assume-unchanged.*skip-worktree/);
+  }
+});
+
 // core.fsmonitor names a program that tells git which files changed: one that always says "nothing" hides every edit.
 test('weakening: the scanners turn the fsmonitor off', () => {
   const options = gitScanConfig('/repo');

@@ -369,6 +369,15 @@ test('stop: core.worktree pointing at a clean copy hides neither a protected fil
   assert.match(r.stderr, /indebolisce[\s\S]*src\/b\.test\.ts:1/);
 });
 
+test('stop: a protected or test file hidden with assume-unchanged blocks the Stop with the reason', (t) => {
+  const repo = makeRepo(t);
+  assert.equal(git(repo, 'update-index', '--assume-unchanged', 'tsconfig.json').status, 0);
+  write(repo, 'tsconfig.json', '{"compilerOptions":{"strict":false}}\n');
+  const r = stop(repo);
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /tsconfig\.json[^\n]*assume-unchanged/);
+});
+
 test('stop: core.excludesFile or .git/info/exclude does not hide a new protected file', (t) => {
   const repo = makeRepo(t);
   write(repo, '.github/workflows/new.yml', 'on: push\n');

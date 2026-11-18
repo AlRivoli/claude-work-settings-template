@@ -424,6 +424,19 @@ function blob(root, rev, rel, deadline) {
 const unreadable = (files, exclude = HARNESS_OWNED) => files.filter((rel) => !exclude.some((g) => globMatch(g, canonical(rel))))
   .map((file) => ({ file, line: 1, severity: 'alta', reason: 'file troppo grande per la scansione: nessun controllo automatico ha letto cosa cambia, va guardato da una persona' }));
 
+const HIDDEN = 'marcato in git come assume-unchanged o skip-worktree: git diff non ne mostra le modifiche e nessun controllo le vede. Togli il segno con git update-index --no-assume-unchanged --no-skip-worktree -- <file>; se è attivo core.ignoreStat, chiedi all\'umano di spegnerlo';
+
+/**
+ * Tracked files whose edits git diff does not show: assume-unchanged (a lowercase tag in ls-files -v, also what
+ * core.ignoreStat sets) or skip-worktree ("S"). Each is a finding: fail closed. Throws when git cannot answer.
+ */
+function hiddenFromDiff(root, deadline) {
+  const r = git(root, ['ls-files', '-v', '-z'], deadline);
+  if (r.status !== 0) throw new Error('git ls-files failed');
+  return r.output.split('\0').filter((entry) => /^(?:[a-z]|S) /.test(entry))
+    .map((entry) => ({ file: entry.slice(2), line: 1, severity: 'alta', reason: HIDDEN }));
+}
+
 /** Findings in the working tree and the untracked files against HEAD. Throws when git cannot answer by `deadline`. */
 export function workingTreeFindings(root = ROOT, deadline = Infinity) {
   // Without rename detection a test renamed out of the runner's names shows as deleted, and its assertions count.
@@ -437,7 +450,7 @@ export function workingTreeFindings(root = ROOT, deadline = Infinity) {
       return null;
     }
   };
-  return [...unreadable([...tracked.tooLarge, ...untracked.tooLarge]), ...scanDiff(tracked.text + untracked.diff, { readImage, deadline, runners: checkRunners(root) })];
+  return [...hiddenFromDiff(root, deadline), ...unreadable([...tracked.tooLarge, ...untracked.tooLarge]), ...scanDiff(tracked.text + untracked.diff, { readImage, deadline, runners: checkRunners(root) })];
 }
 
 /** The merge-base of two refs. Refs never read as options. Throws when git cannot answer. */
