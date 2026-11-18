@@ -794,6 +794,31 @@ test('weakening --base: an ordinary new file, or a new file under a protected gl
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });
 
+// Test code that ends the runner with success before the tests run: os._exit(0) in a test turns the check green.
+test('weakening: a call that ends the process, added to test code, is found', () => {
+  const calls = [`os._${'exit'}(0)`, `sys.${'exit'}(0)`, `raise ${'SystemExit'}(0)`, `raise ${'SystemExit'}`, `${'exit'}()`, `${'quit'}(0)`, `pytest.${'exit'}("done", returncode=0)`,
+    `os.${'kill'}(os.getpid(), signal.SIGKILL)`, `_${'exit'}(0)`];
+  for (const file of ['tests/test_a.py', 'test_a.py', 'pkg/a_test.py', 'conftest.py', 'tests/conftest.py', 'tests/helpers.py', 'test/util/x.py']) {
+    for (const call of calls) assert.deepEqual(reasons(diff(file, [`+    ${call}`])).map((r) => r.replace(/^\S+ /, '')), ['alta il test può chiudere il runner con successo prima che i test girino'], `${file}: ${call}`);
+  }
+  for (const call of [`process.${'exit'}(0)`, `process.${'kill'}(process.pid)`]) assert.equal(reasons(diff('src/a.test.ts', [`+  ${call};`])).length, 1, call);
+  // Outside test code, and the calls that only look alike, are not findings.
+  for (const [file, line] of [['src/cli.py', `sys.${'exit'}(main())`], ['tests/test_a.py', `with pytest.raises(${'SystemExit'}):`], ['tests/test_a.py', `parser.${'exit'}(2)`],
+    ['tests/test_a.py', `monkeypatch.setattr(sys, "${'exit'}", fake)`], ['tests/test_a.py', `self.on_${'exit'}()`], ['src/server.ts', `process.${'exit'}(1);`]]) {
+    assert.deepEqual(reasons(diff(file, [`+${line}`])), [], `${file}: ${line}`);
+  }
+});
+
+test('stop and --base: a test that exits 0 before the tests run is found even with a green check', (t) => {
+  const repo = makeRepo(t, { files: { 'tests/test_a.py': 'def test_a():\n    assert True\n' } });
+  git(repo, 'branch', '-f', 'base-branch');
+  write(repo, 'tests/test_zz.py', `import os\n\nos._${'exit'}(0)\n`);
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line}`), ['tests/test_zz.py:3']);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'exit early');
+  assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file}:${f.line}`), ['tests/test_zz.py:3']);
+});
+
 // A slow rule on one long added line runs the Stop past its timeout, and Claude Code then ends the turn: every rule
 // must stay linear. 224 KiB per line, the size that took seconds.
 test('weakening: no rule is slow on a long adversarial line, in any kind of file', () => {
