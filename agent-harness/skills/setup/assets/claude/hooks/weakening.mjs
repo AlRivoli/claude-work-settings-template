@@ -13,10 +13,12 @@
 // One line per finding, "file:line · severity · reason" (with --protected, one path per line); exit 1 with
 // findings, 0 without, 2 when it cannot run. Time O(diff lines), space O(files in the diff).
 //
-// Assertions: a file that keeps existing must not lose more than it gains. A test file deleted, or renamed to a name
-// the runner does not collect (a.test.ts.off), loses all of its own: that loss is balanced over the whole diff
-// against the assertions the other test files gain. Tests moved to another test file net zero and pass; a net loss
-// is the same finding as an emptied file, and deleting tests on purpose is a change a person approves.
+// Assertions: a file that keeps existing must not lose more than it gains. A deleted file, or one renamed to a name
+// the runner does not collect (a.test.ts.off), loses all of its own when its name is a test name or its lines define
+// tests: that loss is balanced over the whole diff against the assertions gained in files with a test name. Tests
+// moved to another test file net zero and pass; a net loss is the same finding as an emptied file, and deleting
+// tests on purpose is a change a person approves. Known limit: trivial assertions added to some test file offset a
+// deletion just as well, so the balance tells a person where to look, it does not prove the tests survived.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,8 +70,12 @@ const JEST_KEY = new RegExp(`"(?:${SELECTION_KEYS})"\\s*:`);
 // package.json, where "ignore" is also the name of a common dependency. "pkg-ignore==1.0" is a requirement, not a key.
 const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: /^\s*["']?(?=[a-z_])[\w.-]*ignore[\w.-]*["']?\s*[:=](?!=)/i };
 const ASSERTION = /\bassert\w*\s*[.(]|\bassert\s|\bexpect\s*\(|\.should\b|\bpytest\.raises\b/;
-// Names the runners collect by default (jest, vitest, pytest): a test renamed out of these no longer runs.
-const TEST_FILE = /(?:^|\/)__tests__\/(?:[^/]+\/)*[^/]+\.[cm]?[jt]sx?$|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.py$/i;
+// Names the runners collect by default: jest and vitest (__tests__/, .test., .spec.), node --test (test/**, *-test.*,
+// *_test.*, test-*.*, test.js), pytest and unittest (test*.py, *_test.py). A test renamed out of these no longer runs.
+const TEST_FILE = /(?:^|\/)(?:__tests__|test)\/(?:[^/]+\/)*[^/]+\.[cm]?[jt]sx?$|[.\-_](?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test(?:-[^/]*)?\.[cm]?[jt]sx?$|(?:^|\/)test[^/]*\.py$|_test\.py$/i;
+// A line that defines a test or a test case: what makes a deleted file a test file whatever its name. Not ".test(",
+// a regular expression method; not a word in a comment.
+const TEST_DEFINITION = /(?<![.\w])(?:describe|it|test|suite|context)(?:\s*\.\s*\w+)*\s*\(|\bdef\s+test\w*\s*\(|\bclass\s+\w+\s*\(\s*(?:unittest\.)?TestCase\s*\)|['"]node:test['"]/;
 // Coverage, test-runner and tool configuration, where a lower number or a narrower selection means a weaker gate.
 const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|coverage)[^/]*$|(?:^|\/)(?:\.coveragerc|pyproject\.toml|setup\.cfg|tox\.ini|\.?pytest\.ini|\.nycrc[^/]*|package\.json)$/i;
 const THRESHOLD = /\b((?:[\w-]*(?:threshold|fail[_-]under)[\w-]*)|branches|functions|lines|statements)["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i;
@@ -154,7 +160,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, postImage = () => null
       }
     }
     if (stats?.deleted) {
-      if (stats.test && stats.removedAsserts > 0) {
+      if ((stats.test || stats.definesTests) && stats.removedAsserts > 0) {
         lost += stats.removedAsserts;
         lostAt ??= { file: stats.file, line: stats.firstRemoved };
       }
@@ -218,6 +224,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, postImage = () => null
         stats.removedAsserts += 1;
         stats.firstRemoved ||= Math.max(line, 1);
       }
+      if (stats.deleted && !stats.definesTests) stats.definesTests = TEST_DEFINITION.test(text);
       const t = stats.configFile && text.match(THRESHOLD);
       if (t) stats.thresholds.set(t[1].toLowerCase(), Number(t[2]));
     } else if (raw.startsWith(' ')) {

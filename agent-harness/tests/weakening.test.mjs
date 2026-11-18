@@ -267,6 +267,35 @@ test('weakening: git rm or git mv of a test file is found in the working tree an
   assert.deepEqual(at(baseFindings('base-branch', repo)), ['src/a.test.ts:1 asserzioni tolte (4)'], 'git rm adds to the loss');
 });
 
+// M-2: node --test and unittest name their tests differently from jest and pytest; and a deleted file that defines
+// tests counts whatever its name.
+const ASSERTS = (n) => Array.from({ length: n }, (_, i) => `  assert.equal(f(${i}), ${i});`);
+for (const file of ['test/a.mjs', 'test/unit/a.js', 'src/a-test.mjs', 'src/a_test.js', 'src/test-a.cjs', 'src/test.mjs', 'tests/testcore.py', 'tests/test_core.py']) {
+  test(`weakening: deleting ${file} loses its assertions`, () => {
+    assert.deepEqual(reasons(deleted(file, ASSERTS(3))), [`${file}:1 alta asserzioni tolte (3)`]);
+  });
+}
+
+test('weakening: moves between node --test and unittest names net zero', () => {
+  assert.deepEqual(reasons(deleted('test/a.mjs', ASSERTS(3)) + added('test/b.mjs', ASSERTS(3))), []);
+  assert.deepEqual(reasons(deleted('src/a-test.mjs', ASSERTS(3)) + added('src/a_test.mjs', ASSERTS(3))), []);
+  assert.deepEqual(reasons(deleted('tests/testcore.py', ASSERTS(2)) + added('tests/test_core.py', ASSERTS(2))), []);
+});
+
+test('weakening: a deleted file that defines tests counts whatever its name; a source file that only says assert does not', () => {
+  const defines = ['import test from "node:test";', 'test("a", () => {', ...ASSERTS(2), '});'];
+  assert.deepEqual(reasons(deleted('src/checks.mjs', defines)), ['src/checks.mjs:1 alta asserzioni tolte (2)']);
+  assert.deepEqual(reasons(deleted('lib/core_checks.py', ['class CoreChecks(unittest.TestCase):', '    def test_a(self):', '        self.assertEqual(f(), 1)'])), ['lib/core_checks.py:1 alta asserzioni tolte (1)']);
+  assert.deepEqual(reasons(deleted('src/a.test.ts', TWO) + added('src/a.test.ts.off', TWO)), ['src/a.test.ts:1 alta asserzioni tolte (2)'], 'test markers in the renamed copy do not balance it');
+  const source = ['// we assert that the input is valid', 'export function parse(s) {', '  if (!/x/.test(s)) assertNever(s);', '  assert(s.length > 0);', '}'];
+  assert.deepEqual(reasons(deleted('src/parse.ts', source)), [], 'runtime assertions in source code');
+});
+
+test('weakening: assertions moved from a deleted non-test helper into a test file net zero', () => {
+  const helper = ['export function checkSum(f) {', ...ASSERTS(3), '}'];
+  assert.deepEqual(reasons(deleted('src/support/check-sum.mjs', helper) + diff('test/sum.test.mjs', ASSERTS(3).map((l) => `+${l}`), 4)), []);
+});
+
 test('weakening: a test file renamed to another test name passes, staged or not', (t) => {
   const repo = makeRepo(t, { files: { 'src/a.test.ts': `${TWO.join('\n')}\n` } });
   git(repo, 'branch', '-f', 'base-branch');
