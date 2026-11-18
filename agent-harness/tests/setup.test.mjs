@@ -290,11 +290,12 @@ function projectRepo(t, kind) {
 }
 
 /** A dist-info for the project in site-packages, recording where it was installed from. */
-function installRecord(site, from, { editable }) {
+function installRecord(site, from, { editable, topLevel = ['harnessdemoapp'], files = ['harnessdemoapp/__init__.py'] }) {
   const info = path.join(site, 'harnessdemoapp-1.0.dist-info');
   fs.mkdirSync(info, { recursive: true });
   fs.writeFileSync(path.join(info, 'METADATA'), 'Metadata-Version: 2.1\nName: harnessdemoapp\nVersion: 1.0\n');
-  fs.writeFileSync(path.join(info, 'top_level.txt'), 'harnessdemoapp\n');
+  fs.writeFileSync(path.join(info, 'top_level.txt'), `${topLevel.join('\n')}\n`);
+  fs.writeFileSync(path.join(info, 'RECORD'), files.map((f) => `${f},,\n`).join(''));
   fs.writeFileSync(path.join(info, 'direct_url.json'), JSON.stringify({ url: pathToFileURL(from).href, dir_info: editable ? { editable: true } : {} }));
 }
 
@@ -350,6 +351,20 @@ for (const kind of ['py', 'mjs']) {
     // The same name from another source is a different module: the root package takes its place.
     installRecord(venv.site, tempDir(t), { editable: false });
     assert.match(runWith(repo, kind, venv).stdout, /modulo harnessdemoapp ombreggiato da un file del repo: harnessdemoapp \(pacchetto installato\)/);
+  });
+
+  // The project's record names a module only by its top-level name: that must not exempt a module another
+  // distribution installed (pluggy here). Only a file the project itself installed is the project's own.
+  test(`check.${kind}: the project cannot exempt a module of another distribution by naming it`, { skip: !PYTHON && 'no Python on PATH' }, (t) => {
+    const repo = projectRepo(t, kind);
+    const venv = venvIn(repo);
+    if (!venv) return t.skip('cannot create a venv here');
+    write(venv.site, 'pluggy.py', '');
+    installRecord(venv.site, repo, { editable: true, topLevel: ['harnessdemoapp', 'pluggy'], files: [] });
+    write(repo, 'pluggy.py', SHADOW);
+    const r = runWith(repo, kind, venv);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /modulo pluggy ombreggiato da un file del repo: pluggy\.py \(pacchetto installato\)/);
   });
 
   test(`check.${kind}: without the shadow probe of the harness every "-m" step is red`, { skip: !PYTHON && 'no Python on PATH' }, (t) => {

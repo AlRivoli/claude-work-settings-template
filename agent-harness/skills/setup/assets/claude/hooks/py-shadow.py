@@ -70,8 +70,10 @@ def root_modules(root):
     return found
 
 
-def own_names(root, paths):
-    """Top-level names of the distributions installed from this repo, as pip and uv record it (direct_url.json)."""
+def own_files(root, paths):
+    """The files installed by the distributions this repo was installed as (direct_url.json, as pip and uv record
+    it). A file, not a name: a record that only names a module (top_level.txt) must not exempt one that another
+    distribution installed."""
     own = set()
     for dist in metadata.distributions(path=paths):
         try:
@@ -80,8 +82,7 @@ def own_names(root, paths):
             continue
         if url.scheme != "file" or url.netloc not in ("", "localhost") or real(urllib.request.url2pathname(url.path)) != root:
             continue
-        top = (dist.read_text("top_level.txt") or "").split()
-        own.update(top or {f.parts[0].split(".")[0] for f in dist.files or []})
+        own.update(real(dist.locate_file(f)) for f in dist.files or [])
     return own
 
 
@@ -108,10 +109,11 @@ def main():
             continue
         spec = FINDER.find_spec(name, paths)
         if spec is not None and not from_repo(spec):
-            installed[name] = entry
+            installed[name] = (entry, spec)
     if installed:
-        own = own_names(root, paths)
-        found.update({name: (entry, "pacchetto installato") for name, entry in installed.items() if name not in own})
+        own = own_files(root, paths)
+        found.update({name: (entry, "pacchetto installato") for name, (entry, spec) in installed.items()
+                      if not (spec.origin and real(spec.origin) in own)})
     # The step's own module, installed or not: with the root first, a repo file must not be what it resolves to.
     for name in steps - set(found):
         spec = FINDER.find_spec(name, [root, *paths])
