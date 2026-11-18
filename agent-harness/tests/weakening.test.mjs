@@ -168,6 +168,15 @@ for (const [name, after] of Object.entries(PYTEST_BYPASSES)) {
   });
 }
 
+// L-2 of round 4: outside tool.pytest a pyproject.toml holds task tables (poe, tox, hatch) that run pytest with options.
+test('weakening: pyproject.toml, an option that runs no test in a task table is still read line by line', () => {
+  const same = { readImage: () => '[project]\nname = "x"\n' };
+  for (const line of ['test = "pytest --co"', 'test = "pytest -p no:python"', 'commands = [["pytest", "--collect-only"]]']) {
+    const found = scanDiff(diff('pyproject.toml', [`+${line}`], 4), same).map((f) => `${f.line} ${f.reason}`);
+    assert.deepEqual(found, ['4 test tolti dalla raccolta o dalla selezione'], line);
+  }
+});
+
 test('weakening: pyproject.toml, an unchanged tool.pytest gives no finding, whatever else changed', { skip: !hasTomllib && 'Python 3.11+ with tomllib not found' }, () => {
   const after = '[tool.pytest.ini_options]\naddopts = \'-q\'\n\n[project]\nname = "y"\ndependencies = ["requests", "httpx"]\n[tool.ruff]\nline-length = 100\n';
   assert.deepEqual(changedIn(diff('pyproject.toml', ['+x'], 3), PYPROJECT, after), []);

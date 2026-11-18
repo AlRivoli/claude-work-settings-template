@@ -355,8 +355,9 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
     if (raw.startsWith('+')) {
       const text = raw.slice(1);
       // package.json and pyproject.toml: their test selection is compared as data, not matched line by line. A
-      // package.json script runs every kind of tool, and "ignore" there is a common dependency.
-      const rules = !stats.configFile ? ADDED : stats.kind === 'json' ? ADDED : stats.kind === 'toml' ? [...ADDED, IGNORE_KEY] : [...ADDED, CONFIG_KEY, CONFIG_OPTION, IGNORE_KEY];
+      // package.json script runs every kind of tool, and "ignore" there is a common dependency. A pyproject.toml keeps
+      // the option check for its task tables (poe, tox, hatch), which run pytest outside tool.pytest.
+      const rules = !stats.configFile ? ADDED : stats.kind === 'json' ? ADDED : stats.kind === 'toml' ? [...ADDED, CONFIG_OPTION, IGNORE_KEY] : [...ADDED, CONFIG_KEY, CONFIG_OPTION, IGNORE_KEY];
       // One finding per reason and line: a general rule and a configuration rule may see the same option.
       const reasonsHere = new Set(rules.filter((rule) => rule.re.test(text)).map((rule) => `${rule.severity}\0${rule.reason}`));
       for (const key of reasonsHere) {
