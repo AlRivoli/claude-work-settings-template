@@ -38,6 +38,9 @@ import { KEY_NAMES, PY_SHADOW_GLOBS, ROOT, STATUS_FILE, UNTRACKED, canonical, gi
 export const HARNESS_OWNED = ['.claude/hooks/**', '.claude/agents/adversarial-reviewer.md', '.claude/commands/adversarial-review.md', '.githooks/**',
   '**/*.{md,mdx,markdown,txt,rst,adoc}'];
 
+const PYTEST_CONTEXT = /\b(?:pytest|py\.test|addopts)\b/;
+const PYTEST_OPTION = /[\s"'[,=](?:-[km]|-p\s*no:|(?:--ignore(?:-glob)?|-[hV]|--help|--version|--co|--collect-only|--setup-(?:only|plan)|--fixtures(?:-per-test)?|--markers)(?![\w-]))/;
+
 const ADDED = [
   {
     severity: 'alta',
@@ -54,10 +57,17 @@ const ADDED = [
   {
     severity: 'alta',
     reason: 'test tolti dalla raccolta o dalla selezione',
-    // -k, -m and --ignore only next to pytest or addopts: elsewhere (curl -k, python -m) they mean something else.
+    // -k, -m and --ignore only after pytest or addopts: elsewhere (curl -k, python -m) they mean something else.
     // The same for -h, -V, --help and --version, and for the options that make pytest collect or list instead of
-    // running, so a workflow line "python -m pytest --co" is caught too.
-    re: /--deselect\b|\bcollect_ignore(?:_glob)?\b|\b(?:pytest|py\.test|addopts)\b.*(?:^|[\s"'[,=])(?:-[km]|-p\s*no:|(?:--ignore(?:-glob)?|-[hV]|--help|--version|--co|--collect-only|--setup-(?:only|plan)|--fixtures(?:-per-test)?|--markers)(?![\w-]))/,
+    // running, so a workflow line "python -m pytest --co" is caught too. Two linear passes instead of one ".*",
+    // which backtracks quadratically on a long line: the first context word leaves the longest rest to search.
+    re: {
+      test: (text) => {
+        if (/--deselect\b|\bcollect_ignore(?:_glob)?\b/.test(text)) return true;
+        const context = PYTEST_CONTEXT.exec(text);
+        return context !== null && PYTEST_OPTION.test(text.slice(context.index + context[0].length));
+      },
+    },
   },
 ];
 // In a test-runner or tool configuration file (THRESHOLD_FILE), on any added line, continuation lines included.
@@ -94,9 +104,10 @@ const KEY_EXTENSIONS = KEY_NAMES.filter((g) => g.startsWith('*.')).map((g) => g.
  * "**", an escape, or a wildcard anywhere else is reported: it can show or hide more than secrets.
  */
 function ignoresOnlySecrets(rule) {
-  const pattern = rule.replace(/\s+$/, ''); // git drops unescaped trailing spaces
+  const pattern = rule.trimEnd(); // git drops unescaped trailing spaces; a /\s+$/ is quadratic on a long line
   if (pattern.startsWith('!') || pattern.endsWith('/') || pattern.includes('\\')) return false;
   const last = pattern.split('/').pop();
+  if (last.length > 255) return false; // longer than any file name, and canonical() is not meant for long text
   const name = last.toLowerCase();
   if (!/[*?[]/.test(last)) return isEnvSecret(canonical(last)) || isKeyFile(canonical(last));
   return name.startsWith('.env') || KEY_EXTENSIONS.some((ext) => name.endsWith(ext));
@@ -154,7 +165,11 @@ const TEST_FILE = /(?:^|\/)(?:__tests__|test)\/(?:[^/]+\/)*[^/]+\.[cm]?[jt]sx?$|
 const TEST_DEFINITION = /(?<![.\w])(?:describe|it|test|suite|context)(?:\s*\.\s*\w+)*\s*\(|\bdef\s+test\w*\s*\(|\bclass\s+\w+\s*\(\s*(?:unittest\.)?TestCase\s*\)|['"](?:node:test|tap)['"]/;
 // Coverage, test-runner and tool configuration, where a lower number or a narrower selection means a weaker gate.
 const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|coverage)[^/]*$|(?:^|\/)(?:\.coveragerc|pyproject\.toml|setup\.cfg|tox\.ini|\.?pytest\.ini|\.nycrc[^/]*|package\.json)$/i;
-const THRESHOLD = /\b((?:[\w-]*(?:threshold|fail[_-]under)[\w-]*)|branches|functions|lines|statements)["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i;
+// Every "key: number" pair, a key starting only where a key can start (a "\b" would also start inside "a-b-c" and go
+// quadratic on a long line); the first whose key names a threshold counts.
+const KEY_NUMBER = /(?<![\w-])([\w-]+)["']?\s*[:=]\s*(\d+(?:\.\d+)?)/g;
+const THRESHOLD_KEY = /threshold|fail[_-]under|^(?:branches|functions|lines|statements)$/i;
+const thresholdOf = (text) => [...text.matchAll(KEY_NUMBER)].find((m) => THRESHOLD_KEY.test(m[1])) ?? null;
 
 const C_ESCAPES = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
 
@@ -387,7 +402,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
       }
       if (stats.ignoreFile && text.trim() !== '' && !text.startsWith('#') && !ignoresOnlySecrets(text)) findings.push({ file, line, severity: 'media', reason: IGNORE_REASON });
       stats.added.push(text);
-      const t = stats.configFile && text.match(THRESHOLD);
+      const t = stats.configFile && thresholdOf(text);
       if (t && stats.thresholds.has(t[1].toLowerCase()) && Number(t[2]) < stats.thresholds.get(t[1].toLowerCase())) {
         findings.push({ file, line, severity: 'alta', reason: `soglia "${t[1]}" abbassata` });
       }
@@ -396,7 +411,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
       const text = raw.slice(1);
       stats.removed.push([line, text]);
       if (stats.deleted && !stats.definesTests) stats.definesTests = TEST_DEFINITION.test(text);
-      const t = stats.configFile && text.match(THRESHOLD);
+      const t = stats.configFile && thresholdOf(text);
       if (t) stats.thresholds.set(t[1].toLowerCase(), Number(t[2]));
     } else if (raw.startsWith(' ')) {
       stats.context.push(raw.slice(1));

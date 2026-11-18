@@ -794,6 +794,25 @@ test('weakening --base: an ordinary new file, or a new file under a protected gl
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });
 
+// A slow rule on one long added line runs the Stop past its timeout, and Claude Code then ends the turn: every rule
+// must stay linear. 224 KiB per line, the size that took seconds.
+test('weakening: no rule is slow on a long adversarial line, in any kind of file', () => {
+  const n = 224 * 1024;
+  const lines = {
+    'pytest words': 'pytest '.repeat(n / 7), 'chained calls': 'it.a'.repeat(n / 4), options: ' -x'.repeat(n / 3), quotes: '"'.repeat(n),
+    'trailing spaces': `x${' '.repeat(n)}x`, 'spaces then text': `${' '.repeat(n)}x`, words: 'a'.repeat(n), 'exit calls': ' os._exitx'.repeat(n / 10),
+    thresholds: 'threshold'.repeat(n / 9), dots: '.'.repeat(n), 'equals': 'a='.repeat(n / 2),
+  };
+  for (const file of ['src/a.test.ts', 'tests/test_a.py', 'pyproject.toml', 'vitest.config.ts', 'package.json', '.gitignore', 'src/a.py']) {
+    for (const [kind, text] of Object.entries(lines)) {
+      const started = process.hrtime.bigint();
+      scanDiff(diff(file, [`+${text}`]));
+      const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      assert.ok(ms < 1000, `${file}, ${kind}: ${Math.round(ms)} ms`);
+    }
+  }
+});
+
 // ------------------------------------------------------------------------------- files too large for one diff
 
 const BIG = Array.from({ length: 900_000 }, (_, i) => `line ${i} of a generated file`).join('\n'); // about 24 MiB
