@@ -39,7 +39,13 @@ export const HARNESS_OWNED = ['.claude/hooks/**', '.claude/agents/adversarial-re
   '**/*.{md,mdx,markdown,txt,rst,adoc}'];
 
 const PYTEST_CONTEXT = /\b(?:pytest|py\.test|addopts)\b/;
-const PYTEST_OPTION = /[\s"'[,=](?:-[km]|-p\s*no:|(?:--ignore(?:-glob)?|-[hV]|--help|--version|--co|--collect-only|--setup-(?:only|plan)|--fixtures(?:-per-test)?|--markers)(?![\w-]))/;
+// Keys that choose where tests are collected and which files, classes or functions are tests.
+const SELECTION_KEYS = 'testpaths|norecursedirs|\\w*PathIgnorePatterns|ignorePatterns|python_(?:files|classes|functions)|testMatch|testRegex|roots|passWithNoTests';
+// "-o key=value" rewrites a pytest ini key from the command line: the selection keys, the import path, addopts.
+const OVERRIDE = String.raw`(?:-o\s*|--override-ini(?:=|\s+))["']?(?:${SELECTION_KEYS}|pythonpath|addopts)\b`;
+// Run only the tests that failed last time, from another config file or root: the run is not the whole suite.
+const PARTIAL = String.raw`--lf|--lfnf|--last-failed(?:-no-failures)?|--rootdir|--config-file`;
+const PYTEST_OPTION = new RegExp(String.raw`[\s"'[,=](?:-[km]|-[pc]\s*\S|${OVERRIDE}|(?:--ignore(?:-glob)?|-[hV]|--help|--version|--co|--collect-only|--setup-(?:only|plan)|--fixtures(?:-per-test)?|--markers|${PARTIAL})(?![\w-]))`);
 
 const ADDED = [
   {
@@ -74,18 +80,22 @@ const ADDED = [
 const SELECTION = 'test tolti dalla raccolta o dalla selezione';
 // An option that narrows the run, or that makes the runner collect or list instead of running the tests (--co,
 // --setup-plan, -p no:python). Not --version, -h or --help, which every tool takes (tox.ini: "commands = python
-// --version"): those count only next to pytest or addopts, in the rule above. Not "-m <module>" ("python -m pytest", "coverage run -m pytest",
-// "py -3 -m pip"), which runs a module, nor longer options that only start the same (--ignore-path, --ignore-scripts).
+// --version"): those count only next to pytest or addopts, in the rule above; so do -c and -p, which tox.ini and
+// setup.cfg use for other tools (python -c, mypy -p, pip -c), except "-p" opening a continuation line of addopts.
+// Not "-m <module>" ("python -m pytest", "coverage run -m pytest", "py -3 -m pip"), which runs a module, nor longer
+// options that only start the same (--ignore-path, --ignore-scripts).
 // Not used in package.json, where scripts run every kind of tool; a pytest command there is still caught by the rule
 // above.
 const CONFIG_OPTION = {
   severity: 'alta',
   reason: SELECTION,
-  re: /(?:^|[\s"'[,=])(?:-k|-m(?!\s*(?:pytest|py\.test|unittest|coverage|pip|mypy|ruff|black|flake8|pylint|tox|nox|build|venv|http)\b)|--ignore(?:-glob)?(?![\w-])|--deselect\b|--co(?![\w-])|--collect-only\b|--setup-(?:only|plan)\b|--fixtures\b|--markers\b|-p\s*no:)(?<!\bpy(?:thon[\d.]*)?\s+-m)/,
+  re: new RegExp(String.raw`(?:^|[\s"'[,=])(?:-k|-m(?!\s*(?:pytest|py\.test|unittest|coverage|pip|mypy|ruff|black|flake8|pylint|tox|nox|build|venv|http)\b)|--ignore(?:-glob)?(?![\w-])|--deselect\b|--co(?![\w-])|--collect-only\b|--setup-(?:only|plan)\b|--fixtures\b|--markers\b|-p\s*no:|${OVERRIDE}|(?:${PARTIAL})(?![\w-]))(?<!\bpy(?:thon[\d.]*)?\s+-m)|^\s+-p\s*\S`),
 };
-// Keys that choose where tests are collected and which files, classes or functions are tests.
-const SELECTION_KEYS = 'testpaths|norecursedirs|\\w*PathIgnorePatterns|ignorePatterns|python_(?:files|classes|functions)|testMatch|testRegex|roots|passWithNoTests';
 const CONFIG_KEY = { severity: 'alta', reason: SELECTION, re: new RegExp(`^\\s*["']?(?:${SELECTION_KEYS})["']?\\s*[:=](?!=)`) };
+// Code loaded into the runner or the type checker (mypy plugins), or put first on the import path (pytest pythonpath).
+const PLUGIN_KEY = { severity: 'alta', reason: 'codice caricato dal check o messo in testa al percorso di import: può decidere l\'esito', re: /^\s*["']?(?:plugins|pythonpath)["']?\s*[:=](?!=)/ };
+// Keys that take files out of lint, type checking, tests or coverage (ruff, mypy, vitest, coverage).
+const EXCLUDE_KEY = { severity: 'media', reason: 'file tolti dal controllo (exclude, omit)', re: /^\s*["']?(?:exclude|extend-exclude|force-exclude|omit|exclude_lines|exclude_also)["']?\s*[:=](?!=)/ };
 // Keys that switch a lint, type or coverage rule off (extend-ignore, ignore_errors, per-file-ignores). Not in
 // package.json, where "ignore" is also the name of a common dependency. "pkg-ignore==1.0" is a requirement, not a key.
 const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: /^\s*["']?(?=[a-z_])[\w.-]*ignore[\w.-]*["']?\s*[:=](?!=)/i };
@@ -169,7 +179,7 @@ const TEST_CODE = (file) => TEST_FILE.test(file) || /(?:^|\/)conftest\.py$|(?:^|
 const EXIT_CALL = /\bos\._exit\s*\(|\bsys\.exit\s*\(|\braise\s+SystemExit\b|(?<![\w.])(?:exit|quit|_exit)\s*\(|\bpytest\.exit\s*\(|\bos\.kill\s*\(\s*os\.getpid|\bprocess\.exit\s*\(|\bprocess\.kill\s*\(\s*process\.pid/;
 const EXIT_REASON = 'il test può chiudere il runner con successo prima che i test girino';
 // Coverage, test-runner and tool configuration, where a lower number or a narrower selection means a weaker gate.
-const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|coverage)[^/]*$|(?:^|\/)(?:\.coveragerc|pyproject\.toml|setup\.cfg|tox\.ini|\.?pytest\.ini|\.nycrc[^/]*|package\.json)$/i;
+const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|coverage)[^/]*$|(?:^|\/)(?:\.coveragerc|pyproject\.toml|setup\.cfg|tox\.ini|\.?pytest\.ini|\.?ruff\.toml|\.?mypy\.ini|\.nycrc[^/]*|package\.json)$/i;
 // Every "key: number" pair, a key starting only where a key can start (a "\b" would also start inside "a-b-c" and go
 // quadratic on a long line); the first whose key names a threshold counts.
 const KEY_NUMBER = /(?<![\w-])([\w-]+)["']?\s*[:=]\s*(\d+(?:\.\d+)?)/g;
@@ -397,8 +407,9 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
       const text = raw.slice(1);
       // package.json and pyproject.toml: their test selection is compared as data, not matched line by line. A
       // package.json script runs every kind of tool, and "ignore" there is a common dependency. A pyproject.toml keeps
-      // the option check for its task tables (poe, tox, hatch), which run pytest outside tool.pytest.
-      const rules = !stats.configFile ? ADDED : stats.kind === 'json' ? ADDED : stats.kind === 'toml' ? [...ADDED, CONFIG_OPTION, IGNORE_KEY] : [...ADDED, CONFIG_KEY, CONFIG_OPTION, IGNORE_KEY];
+      // the option check for its task tables (poe, tox, hatch), which run pytest outside tool.pytest, and the plugin and
+      // exclude keys of the other tools (tool.mypy plugins, tool.ruff exclude).
+      const rules = !stats.configFile ? ADDED : stats.kind === 'json' ? ADDED : stats.kind === 'toml' ? [...ADDED, CONFIG_OPTION, IGNORE_KEY, PLUGIN_KEY, EXCLUDE_KEY] : [...ADDED, CONFIG_KEY, CONFIG_OPTION, IGNORE_KEY, PLUGIN_KEY, EXCLUDE_KEY];
       // One finding per reason and line: a general rule and a configuration rule may see the same option.
       const reasonsHere = new Set(rules.filter((rule) => rule.re.test(text)).map((rule) => `${rule.severity}\0${rule.reason}`));
       for (const key of reasonsHere) {

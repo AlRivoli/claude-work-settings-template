@@ -62,6 +62,32 @@ const ADDED = [
   ['tox.ini', `    --${'co'}`],
   ['pyproject.toml', `addopts = ["--${'fixtures'}"]`],
   ['.github/workflows/ci.yml', `      - run: python -m pytest --${'co'}`],
+  // Options that move the collection elsewhere, load code into the runner or run only part of the tests.
+  ['pyproject.toml', `addopts = "-${'o'} testpaths=smoke"`],
+  ['pyproject.toml', `addopts = "--${'override-ini'}=python_files=smoke_*.py"`],
+  ['pytest.ini', `    -${'o'} python_functions=smoke*`],
+  ['tox.ini', `    --${'override-ini'} pythonpath=fake`],
+  ['pyproject.toml', `addopts = "-${'p'} myplugin"`],
+  ['pytest.ini', `    -${'p'} myplugin`],
+  ['pyproject.toml', `addopts = "--${'lf'}"`],
+  ['pytest.ini', `    --${'last-failed'}`],
+  ['setup.cfg', `    --${'lfnf'}=none`],
+  ['pytest.ini', `    --${'last-failed-no-failures'} none`],
+  ['pyproject.toml', `addopts = "-${'c'} other.ini"`],
+  ['pytest.ini', `    --${'rootdir'}=elsewhere`],
+  ['tox.ini', `    --${'config-file'}=other.ini`],
+  ['pyproject.toml', `${'pythonpath'} = ["fake"]`],
+  ['pytest.ini', `${'pythonpath'} = fake`],
+  ['pyproject.toml', `${'plugins'} = ["evil.mypy_plugin"]`],
+  ['mypy.ini', `${'plugins'} = evil.mypy_plugin`],
+  // Keys that take files out of lint, type checking, tests or coverage.
+  ['pyproject.toml', `${'exclude'} = ["src/legacy"]`],
+  ['ruff.toml', `${'extend-exclude'} = ["src"]`],
+  ['pyproject.toml', `${'force-exclude'} = true`],
+  ['.coveragerc', `${'omit'} = src/*`],
+  ['setup.cfg', `${'exclude_lines'} = if True:`],
+  ['pyproject.toml', `${'exclude_also'} = ["def main"]`],
+  ['vitest.config.ts', `    ${'exclude'}: ['**/slow/**'],`],
 ];
 for (const [file, line] of ADDED) {
   test(`weakening: an added "${line.trim().slice(0, 40)}" is found`, () => {
@@ -269,8 +295,8 @@ test('weakening: ordinary dependency and command lines in package.json, pyprojec
     'package.json': ['+    "ignore": "^5.3.0",', '+    "eslint-plugin-ignore-x": "1.0.0",', '+    "test": "vitest run",', '+    "serve": "python -m http.server"',
       '+    "lint": "eslint . --ignore-path .gitignore",', '+    "ci": "npm ci --ignore-scripts",', '+    "release": "git commit -m release",', '+    "health": "curl -k https://example.invalid"'],
     'pyproject.toml': ['+dependencies = ["requests>=2.31", "pathspec"]', '+    "ignore-me==1.0",', '+    "gitignore-parser~=0.1",', '+[tool.pytest.ini_options]'],
-    'tox.ini': ['+commands = python --version', '+    pytest --cov=src --cov-report=term-missing --color=yes', '+commands = python -m pytest', '+deps = -rrequirements.txt', '+    python3 -m pytest {posargs}', '+commands = coverage run -m pytest', '+    py -3 -m pytest', '+    pip install --ignore-installed x'],
-    'setup.cfg': ['+install_requires = requests', '+    pathspec', '+addopts = --cov=src --color=yes', '+    --cov-report=xml'],
+    'tox.ini': ['+commands = python -c "import sys; print(sys.version)"', '+deps =', '+    -c constraints.txt', '+    mypy -p mypkg', '+commands = python --version', '+    pytest --cov=src --cov-report=term-missing --color=yes', '+commands = python -m pytest', '+deps = -rrequirements.txt', '+    python3 -m pytest {posargs}', '+commands = coverage run -m pytest', '+    py -3 -m pytest', '+    pip install --ignore-installed x'],
+    'setup.cfg': ['+install_requires = requests', '+    pathspec', '+addopts = --cov=src --color=yes', '+    --cov-report=xml', '+addopts = -o log_cli=true -o junit_family=xunit2', '+    -ra -q'],
   };
   for (const [file, added] of Object.entries(lines)) assert.deepEqual(reasons(diff(file, added)), [], file);
 });
