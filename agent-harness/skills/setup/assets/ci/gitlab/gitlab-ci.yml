@@ -22,11 +22,12 @@ weakening:
   image: node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  # A changed pyproject.toml is compared with Python's tomllib (3.11 or later). python3 3.11 is in this image:
+  # node:22-bookworm is FROM buildpack-deps:bookworm, built on bookworm-scm, which installs mercurial, and mercurial
+  # depends on python3 (>= 3.11, << 3.12). Verified on 2026-11-18 from nodejs/docker-node 22/bookworm/Dockerfile,
+  # docker-library/buildpack-deps debian/bookworm/scm/Dockerfile and packages.debian.org/bookworm/mercurial. If an
+  # image update drops it, the scan reports every pyproject.toml change as not verifiable and the job fails closed.
   script:
-    # A changed pyproject.toml is compared with Python's tomllib (3.11 or later). When the image has no python3, the
-    # distro's comes in (bookworm: 3.11); if that fails the job fails, and without Python the scan reports the change
-    # as not verifiable: never a silent pass.
-    - command -v python3 >/dev/null || { apt-get update && apt-get install -y --no-install-recommends python3; }
     - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - node .claude/hooks/weakening.mjs --base FETCH_HEAD
 

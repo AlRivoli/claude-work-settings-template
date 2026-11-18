@@ -14,7 +14,7 @@ Gli strati e i loro file sono in [skills/setup/references/layers.md](skills/setu
 ## Requisiti e limiti
 
 - Node 20 o successivo: gli hook e gli script sono Node senza dipendenze.
-- Python 3.11 o successivo (`py -3` su Windows, `python3` altrove) quando cambia un `pyproject.toml`: la configurazione di pytest si confronta con `tomllib`. Senza, il cambio è un risultato «non verificabile», non un passaggio. In CI: GitHub (`ubuntu-latest`) lo ha; il job `weakening` di GitLab installa `python3` dalla distribuzione se l'immagine non lo ha.
+- Python 3.11 o successivo (`py -3` su Windows, `python3` altrove) quando cambia un `pyproject.toml`: la configurazione di pytest si confronta con `tomllib`. Senza, il cambio è un risultato «non verificabile», non un passaggio. In CI: GitHub (`ubuntu-latest`) lo ha; nel job `weakening` di GitLab arriva dall'immagine fissata `node:22-bookworm`, tramite mercurial (verificato il 2026-11-18, fonti nel commento del job). Se un aggiornamento dell'immagine lo togliesse, il job fallisce chiuso.
 - Solo repo fidati: gli hook lanciano gli strumenti del repo (linter, test).
 - Il plugin non installa nulla, non tocca `~/.claude` né la configurazione globale di git, non fa push.
 - Gli hook non vedono le scritture fatte da Bash. Le coprono il check allo Stop, il pre-commit e la CI.

@@ -160,12 +160,12 @@ test('setup: a Python-only repo gets check.py and never a Node command', (t) => 
   // "Approval needed" (exit 1) is a warning; "cannot judge" (exit 2) stays red. The weakening scan accepts this form.
   const protectedJob = ci.slice(ci.indexOf('\nprotected-files:'));
   assert.match(protectedJob, /\n {2}allow_failure:\n {4}exit_codes: \[1\]\n/);
-  // The --base scan compares pyproject.toml with tomllib: the job gets python3 from the distro when the image lacks it,
-  // before the scan runs, and fails when it cannot.
+  // The --base scan compares pyproject.toml with tomllib: python3 comes from the pinned image, nothing is installed
+  // unpinned at run time, and the job comment says where it comes from.
   const weakeningJob = ci.slice(ci.indexOf('\nweakening:'), ci.indexOf('\nprotected-files:'));
-  const install = weakeningJob.indexOf('- command -v python3 >/dev/null || { apt-get update && apt-get install -y --no-install-recommends python3; }');
-  assert.ok(install > 0 && install < weakeningJob.indexOf('weakening.mjs --base'), weakeningJob);
-  assert.doesNotMatch(protectedJob.split('\n#')[0], /apt-get/, 'protected-files does not need Python');
+  assert.doesNotMatch(ci, /apt-get|apk add|pip install python/, 'no unpinned install');
+  assert.match(weakeningJob, /python3 .*mercurial/s);
+  assert.match(weakeningJob, /2026-11-18/);
   assert.deepEqual(scanDiff(`diff --git a/.gitlab-ci.yml b/.gitlab-ci.yml\n+++ b/.gitlab-ci.yml\n@@ -0,0 +1,${ci.split('\n').length} @@\n${ci.split('\n').map((l) => `+${l}`).join('\n')}\n`), []);
   assert.match(fs.readFileSync(path.join(repo, '.gitlab', 'CODEOWNERS'), 'utf8'), /^\*\*\/conftest\.py @OWNER$/m);
   const python = ['python3', 'python', 'py'].find((p) => spawnSync(p, ['--version'], { timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] }).status === 0);
