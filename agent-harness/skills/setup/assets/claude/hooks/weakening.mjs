@@ -436,12 +436,12 @@ const git = (root, args, deadline = Infinity) => runProgram(['git', ...gitScanCo
  * A diff that adds every line of the untracked files, and the files over 1 MiB, which are reported rather than read.
  * A NUL byte does not exempt a file.
  */
-function untrackedAsDiff(root, deadline) {
+function untrackedAsDiff(root, deadline, ignored) {
   const r = git(root, [...UNTRACKED.config, ...UNTRACKED.args], deadline);
   if (r.status !== 0) throw new Error('git ls-files failed');
   let diff = '';
   const tooLarge = [];
-  for (const rel of [...r.output.split('\0').filter(Boolean), ...ignoredIgnoreFiles(root, deadline)]) {
+  for (const rel of [...r.output.split('\0').filter(Boolean), ...ignoredIgnoreFiles(root, deadline, ignored)]) {
     const file = path.join(root, rel);
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!stat?.isFile()) continue;
@@ -455,18 +455,35 @@ function untrackedAsDiff(root, deadline) {
   return { diff, tooLarge };
 }
 
-/**
- * New ignore files that git itself ignores, in folders that hold tracked files: "tests/.gitignore" with "*" hides
- * itself from the untracked scan and takes tests/ out of ruff and prettier. Tool caches (.pytest_cache, .ruff_cache)
- * ignore themselves too, but hold nothing tracked. --directory reports a wholly ignored folder (node_modules) as one
- * entry instead of walking it. Time O(ignored entries + tracked files), the second only when a candidate exists.
- */
-function ignoredIgnoreFiles(root, deadline) {
+// pytest's default norecursedirs: folders the runners do not collect (vitest and jest skip node_modules, dist and
+// the dot folders too). A folder with pyvenv.cfg is a virtualenv, which pytest skips as well.
+const NOT_COLLECTED = /^(?:\..*|build|dist|node_modules|venv|_darcs|CVS|\{arch\}|.*\.egg|__pycache__)$/;
+const isVenv = (root, dir) => fs.existsSync(path.join(root, ...dir.split('/'), 'pyvenv.cfg'));
+/** True when the runners would walk into every folder of `dir` (repo-relative, "" or "." for the root). */
+const collected = (root, dir) => dir === '' || dir === '.'
+  || dir.split('/').every((seg, i, all) => !NOT_COLLECTED.test(seg) && !isVenv(root, all.slice(0, i + 1).join('/')));
+// Folders a tool fills and ignores by itself, with no test file in them (coverage html): their ignore file is noise.
+const GENERATED = /^htmlcov$/;
+const MAX_WALK = 50_000;
+
+/** What git ignores, without walking a wholly ignored folder: { files, folders }. Throws when git cannot answer. */
+function ignoredEntries(root, deadline) {
   // Ignored by the project's .gitignore files only, like the untracked scan (UNTRACKED): a file that only
   // core.excludesFile or .git/info/exclude ignores is read as untracked there.
   const r = git(root, [...UNTRACKED.config, 'ls-files', '--others', '--ignored', '--exclude-per-directory=.gitignore', '--directory', '-z'], deadline);
   if (r.status !== 0) throw new Error('git ls-files failed');
-  const candidates = r.output.split('\0').filter((rel) => rel && !rel.endsWith('/') && IGNORE_FILE.test(rel));
+  const entries = r.output.split('\0').filter(Boolean);
+  return { files: entries.filter((rel) => !rel.endsWith('/')), folders: entries.filter((rel) => rel.endsWith('/')).map((rel) => rel.slice(0, -1)) };
+}
+
+/**
+ * New ignore files that git itself ignores: "tests/.gitignore" with "*" hides itself from the untracked scan and takes
+ * tests/ out of ruff and prettier. Reported in a folder with tracked files, and in any folder the runners would walk
+ * into; not in tool caches and venvs (.pytest_cache, .ruff_cache, venv/) or in htmlcov/. O(ignored entries + tracked
+ * files), the second only when a candidate exists.
+ */
+function ignoredIgnoreFiles(root, deadline, ignored) {
+  const candidates = ignored.files.filter((rel) => IGNORE_FILE.test(rel));
   if (candidates.length === 0) return [];
   const tracked = git(root, ['ls-files', '-z'], deadline);
   if (tracked.status !== 0) throw new Error('git ls-files failed');
@@ -474,7 +491,42 @@ function ignoredIgnoreFiles(root, deadline) {
   for (const rel of tracked.output.split('\0').filter(Boolean)) {
     for (let dir = path.posix.dirname(rel); !folders.has(dir); dir = path.posix.dirname(dir)) folders.add(dir);
   }
-  return candidates.filter((rel) => folders.has(path.posix.dirname(rel)));
+  return candidates.filter((rel) => {
+    const dir = path.posix.dirname(rel);
+    return folders.has(dir) || (collected(root, dir) && !GENERATED.test(path.posix.basename(dir)));
+  });
+}
+
+// A name some runner collects (TEST_FILE, any runner's convention), or a conftest.py.
+const collectedName = (rel) => TEST_FILE.test(rel) || /(?:^|\/)conftest\.py$/i.test(rel);
+const IGNORED_TEST_REASON = 'file di test ignorato da git: il runner lo raccoglie, ma nessuna scansione lo legge';
+
+/**
+ * Test files git ignores that a runner would still collect: pytest, vitest and jest do not read .gitignore. Listed
+ * one by one by git, or found by walking a wholly ignored folder the runners enter (htmlcov/ in .gitignore). A walk
+ * past MAX_WALK entries is reported rather than cut short in silence. Links are not followed.
+ */
+function ignoredTests(root, ignored) {
+  const findings = ignored.files.filter((rel) => collectedName(rel) && collected(root, path.posix.dirname(rel)))
+    .map((file) => ({ file, line: 1, severity: 'alta', reason: IGNORED_TEST_REASON }));
+  for (const top of ignored.folders.filter((dir) => collected(root, dir))) {
+    const stack = [top];
+    let seen = 0;
+    while (stack.length > 0) {
+      const dir = stack.pop();
+      for (const entry of fs.readdirSync(path.join(root, ...dir.split('/')), { withFileTypes: true })) {
+        const rel = `${dir}/${entry.name}`;
+        if (++seen > MAX_WALK) {
+          findings.push({ file: top, line: 1, severity: 'alta', reason: `cartella ignorata da git con più di ${MAX_WALK} voci: nessuno ha cercato i file di test che il runner raccoglierebbe, va guardata da una persona` });
+          stack.length = 0;
+          break;
+        }
+        if (entry.isDirectory() && !NOT_COLLECTED.test(entry.name) && !isVenv(root, rel)) stack.push(rel);
+        else if (entry.isFile() && collectedName(rel)) findings.push({ file: rel, line: 1, severity: 'alta', reason: IGNORED_TEST_REASON });
+      }
+    }
+  }
+  return findings;
 }
 
 /** A file as committed in `rev`, raw (no textconv, no filters), or null when git cannot give it. */
@@ -505,7 +557,8 @@ function hiddenFromDiff(root, deadline) {
 export function workingTreeFindings(root = ROOT, deadline = Infinity) {
   // Without rename detection a test renamed out of the runner's names shows as deleted, and its assertions count.
   const tracked = readDiff(root, ['--no-renames', 'HEAD'], deadline);
-  const untracked = untrackedAsDiff(root, deadline);
+  const ignored = ignoredEntries(root, deadline);
+  const untracked = untrackedAsDiff(root, deadline, ignored);
   const readImage = (rel, side) => {
     if (side === 'before') return blob(root, 'HEAD', rel, deadline);
     try {
@@ -514,7 +567,7 @@ export function workingTreeFindings(root = ROOT, deadline = Infinity) {
       return null;
     }
   };
-  return [...hiddenFromDiff(root, deadline), ...unreadable([...tracked.tooLarge, ...untracked.tooLarge]), ...scanDiff(tracked.text + untracked.diff, { readImage, deadline })];
+  return [...hiddenFromDiff(root, deadline), ...unreadable([...tracked.tooLarge, ...untracked.tooLarge]), ...ignoredTests(root, ignored), ...scanDiff(tracked.text + untracked.diff, { readImage, deadline })];
 }
 
 /** The merge-base of two refs. Refs never read as options. Throws when git cannot answer. */

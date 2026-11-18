@@ -473,7 +473,9 @@ test('weakening: .git/info/exclude or core.excludesFile does not hide a new test
   write(repo, '.gitignore', 'src/b.test.ts\n');
   git(repo, 'add', '.gitignore');
   git(repo, 'commit', '-q', '-m', 'ignore');
-  assert.deepEqual(workingTreeFindings(repo), [], 'the project .gitignore still counts');
+  // The project .gitignore still counts: the file is not read as untracked. vitest still collects it, though, so it
+  // is reported as an ignored test file that no scan reads.
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line} ${f.reason}`), ['src/b.test.ts:1 file di test ignorato da git: il runner lo raccoglie, ma nessuna scansione lo legge'], 'the project .gitignore still counts');
 });
 
 test('weakening: a diff header without the b/ prefix cannot be judged and throws; a quoted name is read', () => {
@@ -715,6 +717,33 @@ test('weakening: a new ignore file that ignores itself is found where it hides t
   write(repo, '.pytest_cache/v/cache/nodeids', '[]\n');
   write(repo, 'build/.gitignore', '*\n');
   assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line}`), ['tests/.gitignore:1']);
+});
+
+// The runners do not read .gitignore: a test file git ignores is collected, and no scan has read it.
+test('weakening: a git-ignored test file the runner collects is found: in a new self-ignoring folder, or in an ignored one', (t) => {
+  const repo = makeRepo(t, { files: { '.gitignore': 'htmlcov/\nnode_modules/\n.venv/\nbuild/\nvenv/\n', 'tests/test_a.py': 'def test_a():\n    assert True\n' } });
+  const exitEarly = `import os\nos._${'exit'}(0)\n`;
+  for (const [rel, text] of [['zz/.gitignore', '*\n'], ['zz/__init__.py', ''], ['zz/test_zz.py', exitEarly], ['htmlcov/test_cov.py', exitEarly], ['htmlcov/sub/conftest.py', exitEarly],
+    ['web/.gitignore', '*\n'], ['web/a.spec.ts', 'x\n']]) write(repo, rel, text);
+  const ignoredTest = 'alta file di test ignorato da git: il runner lo raccoglie, ma nessuna scansione lo legge';
+  const found = workingTreeFindings(repo).map((f) => `${f.file}:${f.line} ${f.severity} ${f.reason}`);
+  for (const rel of ['zz/test_zz.py', 'htmlcov/test_cov.py', 'htmlcov/sub/conftest.py', 'web/a.spec.ts']) assert.ok(found.includes(`${rel}:1 ${ignoredTest}`), `${rel}\n${found.join('\n')}`);
+  // A self-ignoring folder with no tracked file is reported too now: it can hide new code from ruff and prettier.
+  assert.ok(found.some((f) => f.startsWith('zz/.gitignore:1 media')), found.join('\n'));
+});
+
+test('weakening: test files in folders the runner skips, and the self-ignoring folders of tools, are not findings', (t) => {
+  const repo = makeRepo(t, { files: { '.gitignore': 'htmlcov/\nnode_modules/\n.venv/\nbuild/\ndist/\n', 'tests/test_a.py': 'def test_a():\n    assert True\n' } });
+  for (const rel of ['node_modules/pkg/index.test.js', '.venv/lib/site-packages/pkg/test_pkg.py', 'build/lib/pkg/tests/test_x.py', 'dist/pkg/test_x.py',
+    '.tox/py312/lib/test_x.py', 'venv/lib/test_x.py', 'pkg.egg/test_x.py', 'htmlcov/index.html', 'htmlcov/coverage_html.js', 'tests/__pycache__/test_a.cpython-312.pyc']) write(repo, rel, 'x\n');
+  write(repo, 'venv/pyvenv.cfg', 'home = x\n');
+  write(repo, 'venv/.gitignore', '*\n');
+  write(repo, 'htmlcov/.gitignore', '# Created by coverage.py\n*\n');
+  write(repo, '.ruff_cache/.gitignore', '*\n');
+  write(repo, 'other-venv/pyvenv.cfg', 'home = x\n');
+  write(repo, 'other-venv/.gitignore', '*\n');
+  write(repo, 'other-venv/lib/test_x.py', 'x\n');
+  assert.deepEqual(workingTreeFindings(repo), []);
 });
 
 // ------------------------------------------------------------------------------- committed protected files (CI)
