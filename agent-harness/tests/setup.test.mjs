@@ -248,8 +248,17 @@ test('pre-commit: refuses a staged secret or .env file without printing the valu
   assert.match(git(repo, 'commit', '-m', 'env').stderr, /\.env: file \.env con segreti/);
   git(repo, 'reset', '-q');
   fs.rmSync(path.join(repo, '.env'));
+  // L-5: the same key names as the read guard and the deny rules, backups included.
+  for (const key of ['certs/server.key.bak', 'id_rsa~', 'Server.PEM']) {
+    write(repo, key, 'x\n');
+    git(repo, 'add', '-f', key);
+    assert.match(git(repo, 'commit', '-m', 'key').stderr, new RegExp(`${key.replace(/[.~]/g, '\\$&')}: sembra una chiave privata`), key);
+    git(repo, 'reset', '-q');
+    fs.rmSync(path.join(repo, ...key.split('/')));
+  }
   write(repo, 'src/ok.ts', 'export const ok = 1;\n');
-  git(repo, 'add', 'src/ok.ts');
+  write(repo, 'src/cache.key.ts', 'export const k = 1;\n');
+  git(repo, 'add', 'src/ok.ts', 'src/cache.key.ts');
   const clean = git(repo, 'commit', '-q', '-m', 'ok');
   assert.equal(clean.status, 0, clean.stderr);
 });
