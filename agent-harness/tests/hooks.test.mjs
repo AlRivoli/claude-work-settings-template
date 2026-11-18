@@ -219,6 +219,21 @@ test('read guard: a folder above the repo named like .env does not deny every re
   assert.ok(denied(read(path.join(path.dirname(repo), 'other', 'x.txt'))), 'outside the repo, every component counts');
 });
 
+// L-6: the git folder holds remote URLs with tokens, hooks and the index: no read tool goes in. Exact name only.
+test('read guard: Read, Grep and Glob are denied on any path through a .git folder, in any case; .github and .gitignore are not', (t) => {
+  const repo = makeRepo(t);
+  for (const p of ['.git/config', '.GIT/config', '.git./HEAD', 'sub/.git/FETCH_HEAD', '.git']) {
+    for (const [tool, input] of [['Read', { file_path: p }], ['Grep', { pattern: 'x', path: p }], ['Glob', { pattern: '*', path: p }]]) {
+      const r = runHook(repo, 'guard.mjs', { tool_name: tool, tool_input: input });
+      assert.ok(denied(r), `${tool} ${p} allowed`);
+      assert.match(r.stderr, /\.git/);
+    }
+  }
+  for (const p of ['.github/workflows/ci.yml', '.gitignore', '.gitattributes', 'docs/git.md']) {
+    assert.ok(silent(runHook(repo, 'guard.mjs', { tool_name: 'Read', tool_input: { file_path: p } })), `Read ${p} denied`);
+  }
+});
+
 test('read guard: Grep and Glob are denied on a .env path or a pattern that names one', (t) => {
   const repo = makeRepo(t);
   const deniedInputs = [
@@ -589,7 +604,8 @@ test('read guard: the Grep negations keep out every secret name and every name o
   for (const name of [...denyListed, ...denyListed.map((n) => n.toUpperCase()), '.env.bak', '.Env.prod', '.envrc', '.env-x', '.env.', '.env.e', '.env.exampl', '.env.examplex', '.env.example.bak', '.env.Sample2', '.env.templat', 'Server.Key']) {
     assert.ok(excluded(name), `${name} is not excluded`);
   }
-  for (const name of ['.env.example', '.ENV.Example', '.env.sample', '.env.template', 'a.ts', 'env.ts', 'x.env', 'pem.ts', 'monkey.ts', 'keys.json', 'id_rsa_helper.ts', 'cache.key.ts', 'api.key.test.ts', 'id_rsa.pub', 'server.key.json']) assert.ok(!excluded(name), `${name} is excluded`);
+  for (const name of ['.env.example', '.ENV.Example', '.env.sample', '.env.template', 'a.ts', 'env.ts', 'x.env', 'pem.ts', 'monkey.ts', 'keys.json', 'id_rsa_helper.ts', 'cache.key.ts', 'api.key.test.ts', 'id_rsa.pub', 'server.key.json', '.github', '.gitignore', 'git']) assert.ok(!excluded(name), `${name} is excluded`);
+  for (const name of ['.git', '.GIT', '.Git']) assert.ok(excluded(name), `${name} is not excluded`);
 });
 
 test('read guard: with the rewritten glob, ripgrep returns no hidden, gitignored .env or key file', (t) => {
@@ -599,7 +615,11 @@ test('read guard: with the rewritten glob, ripgrep returns no hidden, gitignored
   const secrets = ['.env', '.env.bak', '.Env.prod', '.env.keys', '.envrc', '.env.example.bak', 'sub/.env.old', 'server.key', 'certs/a.PEM', 'sub/id_rsa', 'server.key.old', 'sub/id_rsa.bak', 'server.key~', 'id_ecdsa.SWP'];
   for (const name of [...secrets, '.env.example', '.env.sample', 'a.ts', 'b.old', 'cache.key.ts', 'id_rsa.pub']) write(dir, name, 'HARNESS_PROBE\n');
   write(dir, '.gitignore', '.env*\n*.old\n*.key\n*.PEM\nid_rsa\n*.bak\n');
-  for (const glob of ['*', '*.old', '*.bak *.prod', '*.ts,*', '{*.ts,*}', '**/*', '*.key', '*.PEM', 'id_*']) {
+  // L-6: what is inside the git folder, through the globs the review used.
+  fs.appendFileSync(path.join(dir, '.git', 'config'), '# HARNESS_PROBE\n');
+  write(dir, '.git/FETCH_HEAD', 'HARNESS_PROBE\n');
+  secrets.push('.git/config', '.git/FETCH_HEAD');
+  for (const glob of ['*', '*.old', '*.bak *.prod', '*.ts,*', '{*.ts,*}', '**/*', '*.key', '*.PEM', 'id_*', '.git config', '.git,config', '{.git,config}', 'config', '**/config', 'FETCH_HEAD', '.git/**']) {
     const pieces = `${glob} ${GREP_SECRET_EXCLUDES.join(' ')}`.split(/\s+/).filter(Boolean).flatMap((p) => (p.includes('{') ? [p] : p.split(',').filter(Boolean)));
     const r = spawnSync('rg', ['-l', ...pieces.flatMap((p) => ['--glob', p]), 'HARNESS_PROBE', '.'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
     const found = r.stdout.split(/\r?\n/).filter(Boolean).map((f) => f.replace(/\\/g, '/').replace(/^\.\//, ''));

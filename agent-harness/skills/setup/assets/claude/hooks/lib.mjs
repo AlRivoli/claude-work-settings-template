@@ -354,8 +354,8 @@ export const KEY_NAMES = ['*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keysto
 export const isKeyFile = (base) => KEY_NAMES.some((glob) => globMatch(glob, base));
 
 /**
- * Negated ripgrep globs that keep every name isEnvSecret() flags, and every KEY_NAMES file, out of a Grep, whatever
- * the earlier globs include: in ripgrep the last glob that matches decides. ripgrep globs are case-sensitive, Windows
+ * Negated ripgrep globs that keep every name isEnvSecret() flags, every KEY_NAMES file and the .git folder with its
+ * content out of a Grep, whatever the earlier globs include: in ripgrep the last glob that matches decides. ripgrep globs are case-sensitive, Windows
  * too, and have no "except": letters become [eE] classes, and each readable template is carved out letter by letter.
  * A name that leaves every template at some letter, stops short of one or goes past one ("example.bak", "example.")
  * is excluded. O(total length of the names) globs, built once.
@@ -373,6 +373,9 @@ export const GREP_SECRET_EXCLUDES = (() => {
   };
   carve(`${env}[.]`, [...ENV_READABLE].map((name) => name.slice('.env.'.length)));
   for (const name of KEY_NAMES) globs.push([...name].map(letter).join(''));
+  // The git folder: remote URLs with tokens, hooks, the index. The folder itself, and its content at any depth.
+  const git = [...'.git'].map(letter).join('');
+  globs.push(git, `**/${git}/**`);
   return globs.map((g) => `!${g}`);
 })();
 

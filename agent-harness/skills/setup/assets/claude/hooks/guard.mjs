@@ -22,6 +22,7 @@ function deny(message) {
 
 const shown = (p) => JSON.stringify(sanitize(String(p)).slice(0, 200));
 const ENV_DENIED = 'I file .env sono fuori dal perimetro dell\'agente. I nomi delle variabili sono documentati in .env.example; se quel file manca, chiedilo all\'umano.';
+const GIT_READ_DENIED = 'La cartella .git è fuori dal perimetro di lettura dell\'agente: per storia e stato usa i comandi git (git log, git status, git show).';
 const KEY_DENIED = 'Le chiavi private, i keystore e le loro copie sono fuori dal perimetro dell\'agente. Se ti serve sapere che cosa contengono, chiedilo all\'umano.';
 
 /**
@@ -96,11 +97,13 @@ function checkRead(tool, input, cwd) {
     if (target.problem) deny(`${tool} negato su ${shown(p)}: ${target.problem}.`);
     // Every component, not only the last: "sub/.env/creds" is a secret too, and a Grep on "sub/.env" reads all of it.
     // Inside the repo only the part below the root counts, or a repo kept under a folder named ".envx" could not be read.
-    const envFolder = target.absolutes.some((a) => {
+    const judged = target.absolutes.map((a) => {
       const rel = path.relative(ROOT, a);
-      return canonical(rel === '' || isInside(ROOT, a) ? rel : a).split('/').some(isEnvSecret);
+      return rel === '' || isInside(ROOT, a) ? rel : a;
     });
-    if (envFolder) deny(`${tool} negato su ${shown(p)}. ${ENV_DENIED}`);
+    if (judged.some((f) => canonical(f).split('/').some(isEnvSecret))) deny(`${tool} negato su ${shown(p)}. ${ENV_DENIED}`);
+    // The exact name in any case (.GIT, ".git."), never .github or .gitignore. Hardening: Bash can still read it.
+    if (inGitFolder(judged)) deny(`${tool} negato su ${shown(p)}. ${GIT_READ_DENIED}`);
     if (target.basenames.some(isKeyFile)) deny(`${tool} negato su ${shown(p)}. ${KEY_DENIED}`);
   }
   const pattern = tool === 'Glob' ? input.pattern : input.glob;
