@@ -251,11 +251,14 @@ const edit = (rel, change, raw = false) => ({ rel, kind: 'edit', change, raw });
 // the project's .gitignore files count there): without this line the file would count as a changed protected file.
 const LOCAL_SETTINGS = '.claude/settings.local.json';
 
-/** True when a .gitignore of the project, not .git/info/exclude nor the global ignore, already ignores the local settings. */
+/**
+ * True when a .gitignore of the project, not .git/info/exclude nor the global ignore, already ignores the local
+ * settings. check-ignore -v also reports a last match that is a "!" pattern, which means not ignored.
+ */
 function projectIgnores(repo, rel) {
   const r = git(repo, ['-c', 'core.excludesFile=', 'check-ignore', '--no-index', '-v', '--', rel]);
-  const source = r.stdout.split(':')[0];
-  return r.status === 0 && source !== '' && !/(?:^|[\\/])info[\\/]exclude$/.test(source);
+  const match = r.stdout.match(/^(.*?):\d+:(.*)\t/);
+  return r.status === 0 && match !== null && !match[2].startsWith('!') && !/(?:^|[\\/])info[\\/]exclude$/.test(match[1]);
 }
 
 /** Appends a line to .gitignore, created when missing, keeping the content and its line endings. */

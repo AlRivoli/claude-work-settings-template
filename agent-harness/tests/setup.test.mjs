@@ -100,6 +100,12 @@ test('setup: S6 adds the local settings to .gitignore once, keeping the content 
   assert.equal(apply(none, 6).status, 0);
   assert.equal(fs.readFileSync(path.join(none, '.gitignore'), 'utf8'), `${LOCAL_SETTINGS}\n`, 'created when missing');
 
+  // L-4: a "!" pattern is the last match but un-ignores the file: the line still goes in, and then wins.
+  const negated = project(t, { ...S6_READY, '.gitignore': `!${LOCAL_SETTINGS}\n` });
+  assert.equal(apply(negated, 6).status, 0);
+  assert.equal(fs.readFileSync(path.join(negated, '.gitignore'), 'utf8'), `!${LOCAL_SETTINGS}\n${LOCAL_SETTINGS}\n`);
+  assert.equal(git(negated, '-c', 'core.excludesFile=', 'check-ignore', '-q', '--no-index', LOCAL_SETTINGS).status, 0, 'now ignored');
+
   for (const files of [{ '.gitignore': '**/*.local.json\n' }, { '.claude/.gitignore': 'settings.local.json\n' }]) {
     const ignored = project(t, { ...S6_READY, ...files });
     const r = apply(ignored, 6);
