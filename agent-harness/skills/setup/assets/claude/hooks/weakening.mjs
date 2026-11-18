@@ -20,8 +20,10 @@
 // a side that cannot be parsed or read is one too. Other configuration files are read line by line.
 //
 // Assertions: a file that keeps existing must not lose more than it gains. A deleted file, or one renamed to a name
-// the runner does not collect (a.test.ts.off), loses all of its own when its name is a test name or its lines define
-// tests: that loss is balanced over the whole diff against the assertions gained in files with a test name. Tests
+// the runner does not collect (a.test.ts.off), loses all of its own when its name follows any runner's convention or
+// its lines define tests: that loss is balanced over the whole diff against the assertions gained in files the
+// check's own runner collects (GAIN_NAMES, checkRunners). With no runner recognised in the check nothing balances a
+// loss: a move then is a finding, failing closed. Tests
 // moved to another test file net zero and pass; a net loss is the same finding as an emptied file, and deleting
 // tests on purpose is a change a person approves. Known limit: trivial assertions added to some test file offset a
 // deletion just as well, so the balance tells a person where to look, it does not prove the tests survived.
@@ -75,9 +77,43 @@ const CONFIG_KEY = { severity: 'alta', reason: SELECTION, re: new RegExp(`^\\s*[
 // package.json, where "ignore" is also the name of a common dependency. "pkg-ignore==1.0" is a requirement, not a key.
 const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: /^\s*["']?(?=[a-z_])[\w.-]*ignore[\w.-]*["']?\s*[:=](?!=)/i };
 const ASSERTION = /\bassert\w*\s*[.(]|\bassert\s|\bexpect\s*\(|\.should\b|\bpytest\.raises\b/;
-// Names the runners collect by default: jest and vitest (__tests__/, .test., .spec.), node --test (test/**, *-test.*,
-// *_test.*, test-*.*, test.js), pytest and unittest (test*.py, *_test.py). A test renamed out of these no longer runs.
+// The loss side, broad: every runner's naming convention, jest and vitest (__tests__/, .test., .spec.), node --test
+// (test/**, *-test.*, *_test.*, test-*.*, test.js), pytest and unittest (test*.py, *_test.py).
 const TEST_FILE = /(?:^|\/)(?:__tests__|test)\/(?:[^/]+\/)*[^/]+\.[cm]?[jt]sx?$|[.\-_](?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test(?:-[^/]*)?\.[cm]?[jt]sx?$|(?:^|\/)test[^/]*\.py$|_test\.py$/i;
+// The gain side, narrow: per runner, only names it collects by default (a subset, never a superset), outside hidden
+// folders. A test renamed to a name its runner does not collect no longer runs, so it must not balance its own loss.
+const visible = (re) => new RegExp(`^(?!(?:[^/]*\\/)*\\.).*?(?:${re.source})`);
+export const GAIN_NAMES = {
+  vitest: visible(/(?:^|\/)[^/]+\.(?:test|spec)\.[cm]?[jt]sx?$/),
+  jest: visible(/(?:^|\/)__tests__\/(?:[^/]+\/)*[^/]+\.[jt]sx?$|(?:^|\/)(?:[^/]+\.)?(?:test|spec)\.[jt]sx?$/),
+  node: visible(/(?:^|\/)test\/(?:[^/]+\/)*[^/]+\.[cm]?js$|(?:^|\/)[^/]+[.\-_]test\.[cm]?js$|(?:^|\/)test(?:-[^/]*)?\.[cm]?js$/),
+  pytest: visible(/(?:^|\/)test_[^/]*\.py$|(?:^|\/)[^/]+_test\.py$/),
+  unittest: visible(/(?:^|\/)test[^/]*\.py$/),
+};
+const gainName = (file, runners) => runners.some((r) => GAIN_NAMES[r].test(file));
+// How a runner shows up in the check's argv or in the steps of the check file.
+const RUNNER_SEEN = {
+  vitest: /(?:^|[\s"'[,])vitest(?![\w-])/,
+  jest: /(?:^|[\s"'[,])jest(?![\w-])/,
+  node: /(?:^|[\s"'[,])--test(?![\w-])/,
+  pytest: /(?:^|[\s"'[,])pytest(?![\w-])/,
+  unittest: /(?:^|[\s"'[,])unittest(?![\w-])/,
+};
+
+/**
+ * The test runners the single check launches, read from harness.json and the check file (both protected). [] when
+ * they cannot be read or name no known runner: then no file gains, and every loss stands.
+ */
+export function checkRunners(root = ROOT) {
+  try {
+    const config = loadConfig(root);
+    const text = `${config.check.argv.join(' ')}\n${fs.readFileSync(path.join(root, ...config.check.file.split('/')), 'utf8')}`;
+    return Object.keys(RUNNER_SEEN).filter((r) => RUNNER_SEEN[r].test(text));
+  } catch {
+    return [];
+  }
+}
+
 // A line that defines a test or a test case: what makes a deleted file a test file whatever its name. Not ".test(",
 // a regular expression method; not a word in a comment.
 const TEST_DEFINITION = /(?<![.\w])(?:describe|it|test|suite|context)(?:\s*\.\s*\w+)*\s*\(|\bdef\s+test\w*\s*\(|\bclass\s+\w+\s*\(\s*(?:unittest\.)?TestCase\s*\)|['"]node:test['"]/;
@@ -231,9 +267,10 @@ function sideName(text, side) {
  * Findings in a unified diff (`git diff -U0`). Each is { file, line, severity, reason }. Throws on a header it cannot read.
  * `readImage(file, side)` returns the text of a file before or after the change, or null when it cannot be read:
  * with it, package.json and pyproject.toml are compared as data (testConfigFindings); without it, as in a unit test
- * of the line rules, they are not. `python` and `deadline` are for that comparison.
+ * of the line rules, they are not. `python` and `deadline` are for that comparison. `runners`: the check's test
+ * runners (checkRunners), which decide the files whose new assertions balance a loss; none by default.
  */
-export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PYTHON, deadline = Infinity } = {}) {
+export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PYTHON, deadline = Infinity, runners = [] } = {}) {
   const findings = [];
   let file = null;
   let skip = true;
@@ -248,13 +285,13 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
   const configs = [];
   const flush = () => {
     if (stats?.deleted) {
-      if ((stats.test || stats.definesTests) && stats.removedAsserts > 0) {
+      if ((stats.lossName || stats.definesTests) && stats.removedAsserts > 0) {
         lost += stats.removedAsserts;
         lostAt ??= { file: stats.file, line: stats.firstRemoved };
       }
     } else if (stats && stats.removedAsserts > stats.addedAsserts) {
       findings.push({ file: stats.file, line: stats.firstRemoved, severity: 'alta', reason: `asserzioni tolte (${stats.removedAsserts - stats.addedAsserts})` });
-    } else if (stats?.test) gained += stats.addedAsserts - stats.removedAsserts;
+    } else if (stats?.gainName) gained += stats.addedAsserts - stats.removedAsserts;
     stats = null;
   };
   for (const raw of diff.split('\n')) {
@@ -278,7 +315,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
       skip = exclude.some((g) => globMatch(g, canonical(file)));
       const kind = TEST_CONFIG.find((c) => c.re.test(file))?.kind;
       stats = skip ? null : {
-        file, deleted: newName === null, test: TEST_FILE.test(file), removedAsserts: 0, addedAsserts: 0, firstRemoved: 0, thresholds: new Map(),
+        file, deleted: newName === null, lossName: TEST_FILE.test(file) || gainName(file, Object.keys(GAIN_NAMES)), gainName: gainName(file, runners), removedAsserts: 0, addedAsserts: 0, firstRemoved: 0, thresholds: new Map(),
         configFile: THRESHOLD_FILE.test(file), kind,
       };
       // A file with no "---" line is new (an untracked file has none either).
@@ -376,7 +413,7 @@ export function workingTreeFindings(root = ROOT, deadline = Infinity) {
       return null;
     }
   };
-  return [...unreadable([...tracked.tooLarge, ...untracked.tooLarge]), ...scanDiff(tracked.text + untracked.diff, { readImage, deadline })];
+  return [...unreadable([...tracked.tooLarge, ...untracked.tooLarge]), ...scanDiff(tracked.text + untracked.diff, { readImage, deadline, runners: checkRunners(root) })];
 }
 
 /** The merge-base of two refs. Refs never read as options. Throws when git cannot answer. */
@@ -393,7 +430,7 @@ export function baseFindings(base, root = ROOT) {
   const sha = mergeBase(base, 'HEAD', root);
   const { text, tooLarge } = readDiff(root, ['--no-renames', sha, 'HEAD']);
   const readImage = (rel, side) => blob(root, side === 'before' ? sha : 'HEAD', rel);
-  return [...unreadable(tooLarge), ...scanDiff(text, { readImage })];
+  return [...unreadable(tooLarge), ...scanDiff(text, { readImage, runners: checkRunners(root) })];
 }
 
 /**
