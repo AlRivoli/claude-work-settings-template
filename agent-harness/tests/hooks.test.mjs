@@ -9,7 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { GREP_SECRET_EXCLUDES, stopCounterDir } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { ENV_SECRET_NAMES, KEY_NAMES } from '../skills/setup/scripts/apply-layer.mjs';
-import { HOOKS, WIN, baseConfig, git, makeRepo, runHook, sessionId, tempDir, write, write$ } from './helpers.mjs';
+import { APPLY_LAYER, HOOKS, WIN, baseConfig, git, makeRepo, runHook, sessionId, tempDir, write, write$ } from './helpers.mjs';
 
 const denied = (r) => r.status === 2 && /agent-harness/.test(r.stderr);
 const silent = (r) => r.status === 0 && r.stdout === '' && r.stderr === '';
@@ -365,6 +365,32 @@ test('stop: core.worktree pointing at a clean copy hides neither a protected fil
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /File protetti diversi da HEAD[\s\S]*tsconfig\.json/);
   assert.match(r.stderr, /indebolisce[\s\S]*src\/b\.test\.ts:1/);
+});
+
+test('stop: core.excludesFile or .git/info/exclude does not hide a new protected file', (t) => {
+  const repo = makeRepo(t);
+  write(repo, '.github/workflows/new.yml', 'on: push\n');
+  const ignore = write(tempDir(t), 'ignore', '.github/workflows/new.yml\n');
+  git(repo, 'config', 'core.excludesFile', ignore);
+  const r = stop(repo);
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /File protetti diversi da HEAD[\s\S]*\.github\/workflows\/new\.yml/);
+  git(repo, 'config', '--unset', 'core.excludesFile');
+  const exclude = path.resolve(repo, git(repo, 'rev-parse', '--git-path', 'info/exclude').stdout.trim());
+  fs.mkdirSync(path.dirname(exclude), { recursive: true });
+  fs.appendFileSync(exclude, '.github/workflows/new.yml\n');
+  assert.match(stop(repo).stderr, /File protetti diversi da HEAD[\s\S]*\.github\/workflows\/new\.yml/, 'info/exclude');
+});
+
+test('stop: in a repo set up by the harness, Claude Code local settings ignored the global way leave the Stop green', (t) => {
+  const repo = makeRepo(t);
+  const r = spawnSync(process.execPath, [APPLY_LAYER, '6', '--repo', repo], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(r.status, 0, r.stderr);
+  git(repo, 'commit', '-q', '-m', 'S6');
+  // As Claude Code does: the local settings go in the global git ignore, not in the project.
+  git(repo, 'config', 'core.excludesFile', write(tempDir(t), 'ignore', '**/.claude/settings.local.json\n'));
+  write(repo, '.claude/settings.local.json', `${JSON.stringify({ permissions: { allow: ['Bash(pytest -k smoke)'] } }, null, 2)}\n`);
+  assert.ok(silent(stop(repo)), stop(repo).stderr);
 });
 
 test('stop: the unattended skip needs both the config flag and the variable, and is announced', (t) => {

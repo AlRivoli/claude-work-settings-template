@@ -29,7 +29,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ROOT, STATUS_FILE, canonical, gitScanConfig, globMatch, loadConfig, protectionRules, readDiff, runProgram, sanitize, timeLeft } from './lib.mjs';
+import { ROOT, STATUS_FILE, UNTRACKED, canonical, gitScanConfig, globMatch, loadConfig, protectionRules, readDiff, runProgram, sanitize, timeLeft } from './lib.mjs';
 
 // Harness files name the very markers they look for, and prose (an audit report, the harness log) may quote them:
 // neither is scanned.
@@ -335,7 +335,7 @@ const git = (root, args, deadline = Infinity) => runProgram(['git', ...gitScanCo
  * A NUL byte does not exempt a file.
  */
 function untrackedAsDiff(root, deadline) {
-  const r = git(root, ['ls-files', '--others', '--exclude-standard', '-z'], deadline);
+  const r = git(root, [...UNTRACKED.config, ...UNTRACKED.args], deadline);
   if (r.status !== 0) throw new Error('git ls-files failed');
   let diff = '';
   const tooLarge = [];

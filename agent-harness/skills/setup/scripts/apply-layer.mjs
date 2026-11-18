@@ -244,7 +244,25 @@ const today = () => {
 
 const owned = (rel, from = rel, mode) => ({ rel, kind: 'owned', content: () => asset(from), mode });
 const keep = (rel, content) => ({ rel, kind: 'keep', content });
-const edit = (rel, change) => ({ rel, kind: 'edit', change });
+const edit = (rel, change, raw = false) => ({ rel, kind: 'edit', change, raw });
+
+// Claude Code keeps its local settings out of git through the global git ignore, which the Stop does not read (only
+// the project's .gitignore files count there): without this line the file would count as a changed protected file.
+const LOCAL_SETTINGS = '.claude/settings.local.json';
+
+/** True when a .gitignore of the project, not .git/info/exclude nor the global ignore, already ignores the local settings. */
+function projectIgnores(repo, rel) {
+  const r = git(repo, ['-c', 'core.excludesFile=', 'check-ignore', '--no-index', '-v', '--', rel]);
+  const source = r.stdout.split(':')[0];
+  return r.status === 0 && source !== '' && !/(?:^|[\\/])info[\\/]exclude$/.test(source);
+}
+
+/** Appends a line to .gitignore, created when missing, keeping the content and its line endings. */
+const gitignoreLine = (line) => edit('.gitignore', (text) => {
+  if (!text) return `${line}\n`;
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  return `${text}${text.endsWith('\n') ? '' : eol}${line}${eol}`;
+}, true);
 const LIB = owned('.claude/hooks/lib.mjs', 'claude/hooks/lib.mjs');
 const WEAKENING = owned('.claude/hooks/weakening.mjs', 'claude/hooks/weakening.mjs');
 const GUARD = owned('.claude/hooks/guard.mjs', 'claude/hooks/guard.mjs');
@@ -300,7 +318,8 @@ function plan(layer, ctx) {
     case 6: {
       const config = needConfig(ctx);
       if (!ctx.facts.has(config.check.file)) throw new Refusal(`Manca ${config.check.file}: applica prima lo strato 3.`);
-      return [LIB, WEAKENING, owned('.claude/hooks/stop-check.mjs', 'claude/hooks/stop-check.mjs'), settingsEdit(6)];
+      const files = [LIB, WEAKENING, owned('.claude/hooks/stop-check.mjs', 'claude/hooks/stop-check.mjs'), settingsEdit(6)];
+      return projectIgnores(ctx.repo, LOCAL_SETTINGS) ? files : [...files, gitignoreLine(LOCAL_SETTINGS)];
     }
     case 7:
       return [LIB, GUARD, settingsEdit(7)];
@@ -382,13 +401,14 @@ export function applyLayer(layer, { repo, profile, ci, dryRun = false }) {
       throw new Refusal(error.message);
     }
   }
-  const ctx = { facts, config, notes: [], profile, ci };
+  const ctx = { repo, facts, config, notes: [], profile, ci };
   const report = [];
   const changed = [];
   for (const item of plan(layer, ctx)) {
     const file = path.join(repo, ...item.rel.split('/'));
-    // Compared without CR: a Windows checkout with autocrlf is not a change.
-    const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n') : null;
+    // Compared without CR: a Windows checkout with autocrlf is not a change. A raw edit keeps the file's own line endings.
+    const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    const current = raw === null || item.raw ? raw : raw.replace(/\r\n/g, '\n');
     let next;
     if (item.kind === 'keep') next = current ?? item.content();
     else if (item.kind === 'owned') next = item.content();

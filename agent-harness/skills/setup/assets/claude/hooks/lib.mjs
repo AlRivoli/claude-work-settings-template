@@ -576,6 +576,13 @@ export function readDiff(root, revArgs, deadline = Infinity) {
   return { text, tooLarge };
 }
 
+/**
+ * `ls-files` options for the untracked files: only the project's .gitignore files exclude. .git/info/exclude and
+ * core.excludesFile (--exclude-standard) can be written through Bash to hide a new test or a protected file.
+ * Before the subcommand: the empty core.excludesFile; after it: the rest.
+ */
+export const UNTRACKED = { config: ['-c', 'core.excludesFile='], args: ['ls-files', '--others', '--exclude-per-directory=.gitignore', '-z'] };
+
 /** A file argument never reads as an option. */
 export const fileArg = (rel) => (rel.startsWith('-') ? `./${rel}` : rel);
 

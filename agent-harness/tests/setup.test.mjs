@@ -82,6 +82,32 @@ test('setup: runs right after an audit; the audit outputs stay out of the layer 
   assert.match(pending, /harness-status\.json/);
 });
 
+// L-2: the Stop reads only the project's .gitignore files, so S6 puts Claude Code's local settings there. Claude
+// Code keeps them out of git through the global ignore, which the Stop no longer honours.
+const LOCAL_SETTINGS = '.claude/settings.local.json';
+const S6_READY = { ...NODE_REPO, '.claude/harness.json': JSON.stringify(validateConfig(JSON.parse(fs.readFileSync(path.join(ASSETS, 'claude', 'harness.node-ts.json'), 'utf8')))), 'scripts/check.mjs': 'console.log(1);\n' };
+
+test('setup: S6 adds the local settings to .gitignore once, keeping the content and its line endings', (t) => {
+  const crlf = project(t, { ...S6_READY, '.gitignore': 'node_modules/\r\ndist/' });
+  assert.equal(apply(crlf, 6).status, 0);
+  assert.equal(fs.readFileSync(path.join(crlf, '.gitignore'), 'utf8'), `node_modules/\r\ndist/\r\n${LOCAL_SETTINGS}\r\n`);
+  assert.equal(commit(crlf, 6).status, 0);
+  const again = apply(crlf, 6);
+  assert.match(again.stdout, /nessuna modifica/, again.stdout);
+  assert.equal(fs.readFileSync(path.join(crlf, '.gitignore'), 'utf8').split(LOCAL_SETTINGS).length, 2, 'written once');
+
+  const none = project(t, S6_READY);
+  assert.equal(apply(none, 6).status, 0);
+  assert.equal(fs.readFileSync(path.join(none, '.gitignore'), 'utf8'), `${LOCAL_SETTINGS}\n`, 'created when missing');
+
+  for (const files of [{ '.gitignore': '**/*.local.json\n' }, { '.claude/.gitignore': 'settings.local.json\n' }]) {
+    const ignored = project(t, { ...S6_READY, ...files });
+    const r = apply(ignored, 6);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.existsSync(path.join(ignored, '.gitignore')) && fs.readFileSync(path.join(ignored, '.gitignore'), 'utf8'), files['.gitignore'] ?? false, `already ignored by ${Object.keys(files)[0]}: left as it is`);
+  }
+});
+
 test('setup: refuses main, a dirty tree and a layer without its prerequisites', (t) => {
   const onMain = project(t, NODE_REPO, 'main');
   const main = apply(onMain, 1);

@@ -350,6 +350,25 @@ test('weakening: in a linked worktree the scan reads that worktree, also with co
   assert.deepEqual(workingTreeFindings(linked).map((f) => `${f.file}:${f.line}`), expected);
 });
 
+// L-2: .git/info/exclude and core.excludesFile are written through Bash as easily as any file: the scan reads only the
+// project's .gitignore files.
+test('weakening: .git/info/exclude or core.excludesFile does not hide a new test file from the scan', (t) => {
+  const repo = makeRepo(t);
+  write(repo, 'src/b.test.ts', `${'it'}.only('b', () => {});\n`);
+  const exclude = path.resolve(repo, git(repo, 'rev-parse', '--git-path', 'info/exclude').stdout.trim());
+  fs.mkdirSync(path.dirname(exclude), { recursive: true });
+  fs.appendFileSync(exclude, 'src/b.test.ts\n');
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line}`), ['src/b.test.ts:1'], 'info/exclude');
+  fs.writeFileSync(exclude, '');
+  const ignore = write(tempDir(t), 'ignore', 'src/b.test.ts\n');
+  git(repo, 'config', 'core.excludesFile', ignore);
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line}`), ['src/b.test.ts:1'], 'core.excludesFile');
+  write(repo, '.gitignore', 'src/b.test.ts\n');
+  git(repo, 'add', '.gitignore');
+  git(repo, 'commit', '-q', '-m', 'ignore');
+  assert.deepEqual(workingTreeFindings(repo), [], 'the project .gitignore still counts');
+});
+
 test('weakening: a diff header without the b/ prefix cannot be judged and throws; a quoted name is read', () => {
   assert.throws(() => scanDiff(`diff --git x/a.ts y/a.ts\n+++ y/a.ts\n@@ -1,0 +1,1 @@\n+${'it'}.only('x')\n`), /diff/);
   const quoted = scanDiff(`diff --git "a/sp\\"x.test.ts" "b/sp\\"x.test.ts"\n+++ "b/sp\\"x.test.ts"\n@@ -1,0 +1,1 @@\n+${'it'}.only('x')\n`);
