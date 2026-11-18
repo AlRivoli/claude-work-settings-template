@@ -196,6 +196,12 @@ test('settings: secrets are denied to Read and Edit, at the root and in subfolde
     assert.ok(!rules.some((r) => ruleMatches(r, 'Read(./', name) || ruleMatches(r, 'Read(**/', name)), `${name} must stay readable`);
   }
   assert.ok(!rules.some((r) => /\.env\.\*\)$/.test(r)), 'a catch-all .env.* rule would hide .env.example');
+  // Key copies only with the usual backup suffixes, written out one by one: the rules have no braces.
+  assert.ok(rules.includes('Read(./*.key.bak)') && rules.includes('Read(**/id_rsa~)'), 'key backups');
+  assert.ok(!rules.some((r) => /[{}]|\.\*\)$/.test(r) && !/^\w+\(\.\/\.env/.test(r) && !r.includes('*.local')), 'no brace and no catch-all key rule');
+  for (const name of ['cache.key.ts', 'api.key.test.ts', 'id_rsa.pub']) {
+    assert.ok(!rules.some((r) => ruleMatches(r, 'Read(./', name) || ruleMatches(r, 'Read(**/', name)), `${name} must stay readable`);
+  }
 });
 
 test('pre-commit: refuses a staged secret or .env file without printing the value; lets a clean commit through', (t) => {

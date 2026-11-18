@@ -45,7 +45,8 @@ export const ENV_SECRET_NAMES = ['.env', '.env.local', '.env.*.local', '.env.key
 // Defined next to the read guard, which keeps the same names out of a Grep glob.
 export { KEY_NAMES };
 export const denyRules = () =>
-  ['Read', 'Edit'].flatMap((tool) => ['./', '**/'].flatMap((prefix) => [...ENV_SECRET_NAMES, ...KEY_NAMES].map((name) => `${tool}(${prefix}${name})`)));
+  // Permission rules follow .gitignore patterns, which have no braces: each alternative of a name is its own rule.
+  ['Read', 'Edit'].flatMap((tool) => ['./', '**/'].flatMap((prefix) => [...ENV_SECRET_NAMES, ...KEY_NAMES].flatMap((name) => expandBraces(name)).map((name) => `${tool}(${prefix}${name})`)));
 
 export const SETTINGS_FRAGMENTS = {
   4: { hooks: { PreToolUse: [{ matcher: WRITE_MATCHER, hooks: [hookCommand('guard.mjs', HOOK_TIMEOUT_S.guard)] }] } },

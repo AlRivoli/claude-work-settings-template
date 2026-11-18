@@ -338,13 +338,17 @@ export const isEnvSecret = (base) => base.startsWith('.env') && !ENV_READABLE.ha
 /** Secret names a search glob is tested against: if a wildcard reaches one, the search can read it. */
 export const ENV_PROBES = ['.env', '.env.bak', '.env.x', '.env.local', '.env.x.local', '.env.production', '.env.development', '.envrc'];
 
+// The usual backup suffixes of an editor or a person: a key copy with any other suffix is not covered.
+const BACKUP = '{.bak,.old,.orig,.backup,.save,.swp,~}';
+
 /**
- * Private keys and keystores, and their backups ("server.key.old", "id_rsa.bak"): denied to Read and Edit by setup
- * (S7), to Read and Grep paths by the read guard, and kept out of a Grep glob by GREP_SECRET_EXCLUDES. "id_rsa.*" also
- * covers the public "id_rsa.pub": kept out with the rest rather than told apart from a backup.
+ * Private keys and keystores, and the backups of .pem, .key and id_* keys ("server.key.old", "id_rsa~"): denied to
+ * Read and Edit by setup (S7), to Read and Grep paths by the read guard, and kept out of a Grep glob by
+ * GREP_SECRET_EXCLUDES. One list for all three; braces are alternatives, which the deny rules write out one by one.
+ * Only the backup suffixes: "cache.key.ts" and the public "id_rsa.pub" stay readable.
  */
-export const KEY_NAMES = ['*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', '*.pem.*', '*.key.*', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519',
-  'id_rsa.*', 'id_dsa.*', 'id_ecdsa.*', 'id_ed25519.*'];
+export const KEY_NAMES = ['*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519',
+  ...['*.pem', '*.key', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'].map((name) => `${name}${BACKUP}`)];
 
 /** True when a canonical basename is a private key or a key backup (KEY_NAMES). */
 export const isKeyFile = (base) => KEY_NAMES.some((glob) => globMatch(glob, base));
@@ -357,6 +361,7 @@ export const isKeyFile = (base) => KEY_NAMES.some((glob) => globMatch(glob, base
  * is excluded. O(total length of the names) globs, built once.
  */
 export const GREP_SECRET_EXCLUDES = (() => {
+  // Braces stay: ripgrep reads them as alternatives, and Grep does not split a piece with "{" on its commas.
   const letter = (c) => (/[a-z]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : c === '.' ? '[.]' : c);
   const env = `[.]${[...'env'].map(letter).join('')}`;
   const globs = [env, `${env}[!.]*`];

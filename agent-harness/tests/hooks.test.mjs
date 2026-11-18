@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { GREP_SECRET_EXCLUDES, stopCounterDir } from '../skills/setup/assets/claude/hooks/lib.mjs';
+import { GREP_SECRET_EXCLUDES, expandBraces, stopCounterDir } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { ENV_SECRET_NAMES, KEY_NAMES } from '../skills/setup/scripts/apply-layer.mjs';
 import { APPLY_LAYER, HOOKS, WIN, baseConfig, git, makeRepo, runHook, sessionId, tempDir, write, write$ } from './helpers.mjs';
 
@@ -195,12 +195,14 @@ test('read guard: every .env variant is denied, the three documentation files ar
 // L-1: a private key, or anything under a folder named like a secret .env, is out of reach to Read and Grep too.
 test('read guard: Read and Grep are denied on a private key, a key backup or a path through a .env folder', (t) => {
   const repo = makeRepo(t, { config: null });
-  const paths = ['server.key', 'secrets/prod.pem', 'id_rsa', './SERVER.KEY', 'sub2/.env/creds', 'keys/id_ed25519', 'cert.P12', 'server.key.old', 'secrets/prod.pem.bak', 'id_rsa.bak', 'id_ed25519.orig', '.env.local/x.txt'];
+  const paths = ['server.key', 'secrets/prod.pem', 'id_rsa', './SERVER.KEY', 'sub2/.env/creds', 'keys/id_ed25519', 'cert.P12', 'server.key.old', 'secrets/prod.pem.bak', 'id_rsa.bak', 'id_ed25519.orig', '.env.local/x.txt',
+    'server.key.backup', 'server.KEY.Save', 'prod.pem.swp', 'server.key~', 'id_ecdsa~', 'id_dsa.old'];
   for (const p of paths) {
     assert.ok(denied(runHook(repo, 'guard.mjs', { tool_name: 'Read', tool_input: { file_path: p } })), `Read ${p} allowed`);
     assert.ok(denied(runHook(repo, 'guard.mjs', { tool_name: 'Grep', tool_input: { pattern: 'KEY', path: p } })), `Grep ${p} allowed`);
   }
-  for (const p of ['src/keys.ts', 'docs/pem-format.md', 'apps/web/.env.example', 'src/environment/x.ts', 'id_rsa_helper.ts']) {
+  // Only the usual backup suffixes count as a key copy: a source file or the public key stays readable.
+  for (const p of ['src/keys.ts', 'docs/pem-format.md', 'apps/web/.env.example', 'src/environment/x.ts', 'id_rsa_helper.ts', 'src/cache.key.ts', 'src/api.key.test.ts', 'id_rsa.pub', 'cert.pem.md']) {
     assert.ok(silent(runHook(repo, 'guard.mjs', { tool_name: 'Read', tool_input: { file_path: p } })), `Read ${p} denied`);
   }
 });
@@ -571,29 +573,29 @@ test('read guard: a Grep glob made only of negated pieces is left as it is', (t)
 test('read guard: the Grep negations keep out every secret name and every name of the deny list, and leave the templates readable', () => {
   // Each negation read as ripgrep reads a glob without "/", case-sensitive: "*", "?", "[…]", "[!…]". The ripgrep test
   // below runs the real thing when rg is on PATH.
-  const asRegExp = (glob) => new RegExp(`^${glob.replace(/\[!/g, '[^').replace(/\*/g, '.*').replace(/\?/g, '.')}$`);
+  const asRegExp = (glob) => new RegExp(`^${glob.replace(/\[!/g, '[^').replace(/\*/g, '.*').replace(/\?/g, '.').replace(/\{/g, '(?:').replace(/,/g, '|').replace(/\}/g, ')')}$`);
   const excluded = (name) => GREP_SECRET_EXCLUDES.some((g) => asRegExp(g.slice(1)).test(name));
   // The deny rules written by setup: a name added there and not here would come back through a Grep glob.
-  const denyListed = [...ENV_SECRET_NAMES, ...KEY_NAMES].map((n) => n.replace(/\*/g, 'x'));
+  const denyListed = [...ENV_SECRET_NAMES, ...KEY_NAMES].flatMap((n) => expandBraces(n)).map((n) => n.replace(/\*/g, 'x'));
   for (const name of [...denyListed, ...denyListed.map((n) => n.toUpperCase()), '.env.bak', '.Env.prod', '.envrc', '.env-x', '.env.', '.env.e', '.env.exampl', '.env.examplex', '.env.example.bak', '.env.Sample2', '.env.templat', 'Server.Key']) {
     assert.ok(excluded(name), `${name} is not excluded`);
   }
-  for (const name of ['.env.example', '.ENV.Example', '.env.sample', '.env.template', 'a.ts', 'env.ts', 'x.env', 'pem.ts', 'monkey.ts', 'keys.json', 'id_rsa_helper.ts']) assert.ok(!excluded(name), `${name} is excluded`);
+  for (const name of ['.env.example', '.ENV.Example', '.env.sample', '.env.template', 'a.ts', 'env.ts', 'x.env', 'pem.ts', 'monkey.ts', 'keys.json', 'id_rsa_helper.ts', 'cache.key.ts', 'api.key.test.ts', 'id_rsa.pub', 'server.key.json']) assert.ok(!excluded(name), `${name} is excluded`);
 });
 
 test('read guard: with the rewritten glob, ripgrep returns no hidden, gitignored .env or key file', (t) => {
   if (spawnSync('rg', ['--version'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }).status !== 0) return t.skip('rg not on PATH');
   const dir = tempDir(t);
   git(dir, 'init', '-q');
-  const secrets = ['.env', '.env.bak', '.Env.prod', '.env.keys', '.envrc', '.env.example.bak', 'sub/.env.old', 'server.key', 'certs/a.PEM', 'sub/id_rsa', 'server.key.old', 'sub/id_rsa.bak'];
-  for (const name of [...secrets, '.env.example', '.env.sample', 'a.ts', 'b.old']) write(dir, name, 'HARNESS_PROBE\n');
+  const secrets = ['.env', '.env.bak', '.Env.prod', '.env.keys', '.envrc', '.env.example.bak', 'sub/.env.old', 'server.key', 'certs/a.PEM', 'sub/id_rsa', 'server.key.old', 'sub/id_rsa.bak', 'server.key~', 'id_ecdsa.SWP'];
+  for (const name of [...secrets, '.env.example', '.env.sample', 'a.ts', 'b.old', 'cache.key.ts', 'id_rsa.pub']) write(dir, name, 'HARNESS_PROBE\n');
   write(dir, '.gitignore', '.env*\n*.old\n*.key\n*.PEM\nid_rsa\n*.bak\n');
   for (const glob of ['*', '*.old', '*.bak *.prod', '*.ts,*', '{*.ts,*}', '**/*', '*.key', '*.PEM', 'id_*']) {
     const pieces = `${glob} ${GREP_SECRET_EXCLUDES.join(' ')}`.split(/\s+/).filter(Boolean).flatMap((p) => (p.includes('{') ? [p] : p.split(',').filter(Boolean)));
     const r = spawnSync('rg', ['-l', ...pieces.flatMap((p) => ['--glob', p]), 'HARNESS_PROBE', '.'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
     const found = r.stdout.split(/\r?\n/).filter(Boolean).map((f) => f.replace(/\\/g, '/').replace(/^\.\//, ''));
     assert.deepEqual(found.filter((f) => secrets.includes(f)), [], `${glob}: ${found.join(', ')}`);
-    if (glob === '*') assert.ok(found.includes('.env.example') && found.includes('a.ts'), `"*" lost the readable files: ${found.join(', ')}`);
+    if (glob === '*') assert.ok(['.env.example', 'a.ts', 'cache.key.ts', 'id_rsa.pub'].every((f) => found.includes(f)), `"*" lost the readable files: ${found.join(', ')}`);
   }
 });
 
