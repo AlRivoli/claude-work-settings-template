@@ -221,7 +221,8 @@ function changedPaths(a, b, at, out = []) {
 function configChange(config, before, after) {
   const paths = changedPaths(before, after, config.root);
   if (paths.length === 0) return null;
-  const shown = paths.slice(0, MAX_PATHS).map((p) => sanitize(p).slice(0, 80)).join(', ');
+  // Quoted: a key from the repo may hold a newline, which would print a line that looks like the scanner's own.
+  const shown = paths.slice(0, MAX_PATHS).map((p) => JSON.stringify(sanitize(p).slice(0, 80))).join(', ');
   const more = paths.length > MAX_PATHS ? ` e altri ${paths.length - MAX_PATHS}` : '';
   return { file: config.file, line: config.line, severity: 'alta', reason: `${CHANGED}: ${shown}${more}` };
 }
