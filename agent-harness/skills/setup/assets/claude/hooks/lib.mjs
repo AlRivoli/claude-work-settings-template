@@ -101,6 +101,8 @@ export function validateConfig(raw) {
   else {
     checkArgv(raw.check.argv, 'check.argv', problems, false);
     checkRelPath(raw.check.file, 'check.file', problems);
+    // Set by a person: how many tests a Python test step must run to count as proof (default 1).
+    if (raw.check.minTests !== undefined && !isInt(raw.check.minTests, 1, 1_000_000)) problems.push('check.minTests: intero da 1 a 1000000');
   }
 
   const fileChecks = Array.isArray(raw.fileChecks) ? raw.fileChecks : (problems.push('fileChecks: deve essere un array'), []);
@@ -148,7 +150,7 @@ export function validateConfig(raw) {
     version: 1,
     profiles: raw.profiles,
     ci: raw.ci,
-    check: { argv: raw.check.argv, file: raw.check.file },
+    check: { argv: raw.check.argv, file: raw.check.file, minTests: raw.check.minTests ?? 1 },
     fileChecks: fileChecks.map((c) => ({ ...c, extensions: c.extensions.map((x) => x.toLowerCase()) })),
     protected: rules.map((r) => ({ glob: r.glob, reason: r.reason, onlyIfCommitted: r.onlyIfCommitted === true })),
     stop: { maxAttempts: stop.maxAttempts ?? 3, allowUnattendedSkip: stop.allowUnattendedSkip ?? false },

@@ -63,6 +63,8 @@ const INVALID = [
   ['a protected rule without reason', { protected: [{ glob: 'x' }] }, /reason/],
   ['duplicate profiles', { profiles: ['python', 'python'] }, /profiles/],
   ['an unknown CI', { ci: ['jenkins'] }, /ci/],
+  ['minTests 0', { check: { argv: ['node', 'scripts/check.mjs'], file: 'scripts/check.mjs', minTests: 0 } }, /minTests/],
+  ['minTests as a string', { check: { argv: ['node', 'scripts/check.mjs'], file: 'scripts/check.mjs', minTests: '5' } }, /minTests/],
 ];
 for (const [name, override, message] of INVALID) {
   test(`config: refuses ${name}`, () => {

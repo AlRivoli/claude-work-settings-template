@@ -2,47 +2,95 @@
 // The single check of this repo (agent-harness S3): every step, in a fixed order; exit 0 only when all are green.
 // Green prints one summary line. Red prints, for each failed step, a "::check::" marker and its output, then the
 // summary: the hooks send back to the agent only the failed steps.
+// A Python test step is green only with proof that tests ran: pytest's JUnit report, unittest's "Ran N tests" and
+// "OK", with at least check.minTests tests (harness.json, default 1). Exit 0 alone is not proof: test code can end
+// the run with success before a test runs.
 // The steps were written by /agent-harness:setup from the tools the repo declares. This file is protected:
 // only a human changes it. No network, no secrets, no shell.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { ROOT, runProgram } from '../.claude/hooks/lib.mjs';
+import { ROOT, loadConfig, runProgram } from '../.claude/hooks/lib.mjs';
 
 const STEPS = /* @steps */ [];
 const TIMEOUT_MS = 10 * 60_000;
+const MAX_REPORT_BYTES = 64 * 1024 * 1024;
 
 const allowed = new Set(STEPS.map((step) => step.argv[0]));
+const minimum = (() => {
+  try {
+    return loadConfig(ROOT).check.minTests;
+  } catch {
+    return 1; // the Stop reports a broken configuration on its own
+  }
+})();
 
 // `<python> -m <module>` puts the repo root first on sys.path: a repo file named like the module, or like anything it
-// imports (argparse, pluggy), would run in its place. The harness probe answers once per interpreter, isolated (-I) so
-// the question itself cannot be shadowed: exit 0 none, exit 3 one line per shadowing file, anything else no answer.
+// imports (argparse, pluggy), would run in its place. The harness probe answers before every step, because an earlier
+// step can write such a file, isolated (-I) so the question itself cannot be shadowed: exit 0 none, exit 3 one line
+// per shadowing file, anything else no answer.
 const PROBE = path.join(ROOT, '.claude', 'hooks', 'py-shadow.py');
-const probed = new Map();
 
-/** Why the `-m` steps of this interpreter must not run, or null. */
-function shadowed(python) {
-  if (!probed.has(python)) {
-    const modules = STEPS.filter((s) => s.argv[0] === python && s.argv[1] === '-m').map((s) => s.argv[2]);
-    let reason = 'manca .claude/hooks/py-shadow.py: /agent-harness:setup 3';
-    if (fs.statSync(PROBE, { throwIfNoEntry: false })?.isFile()) {
-      const r = runProgram([python, '-I', PROBE, ROOT, ...modules], { root: ROOT, allowed, timeoutMs: 120_000 });
-      if (r.status === 0) reason = null;
-      else if (r.status === 3) reason = r.output.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join('; ');
-      else reason = `controllo dei moduli ombreggiati non riuscito (${r.status === null ? 'non parte' : `exit ${r.status}`})`;
-    }
-    probed.set(python, reason);
-  }
-  return probed.get(python);
+/** Why this `-m` step must not run, or null. */
+function shadowed([python, , module]) {
+  if (!fs.statSync(PROBE, { throwIfNoEntry: false })?.isFile()) return 'manca .claude/hooks/py-shadow.py: /agent-harness:setup 3';
+  const r = runProgram([python, '-I', PROBE, ROOT, module], { root: ROOT, allowed, timeoutMs: 120_000 });
+  if (r.status === 0) return null;
+  if (r.status === 3) return r.output.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join('; ');
+  return `controllo dei moduli ombreggiati non riuscito (${r.status === null ? 'non parte' : `exit ${r.status}`})`;
+}
+
+/** Why a green Python test step proves nothing, or null. */
+function missingEvidence(module, output, junit) {
+  let ran;
+  let failed;
+  if (module === 'pytest') {
+    const size = fs.statSync(junit, { throwIfNoEntry: false })?.size;
+    if (size === undefined) return 'report JUnit di pytest mancante';
+    if (size > MAX_REPORT_BYTES) return 'report JUnit di pytest troppo grande';
+    const suites = [...fs.readFileSync(junit, 'utf8').matchAll(/<testsuite\b[^>]*>/g)]
+      .map(([tag]) => Object.fromEntries([...tag.matchAll(/(\w+)="(\d+)"/g)].map(([, key, n]) => [key, Number(n)])));
+    const total = (key) => suites.reduce((sum, s) => sum + (s[key] ?? 0), 0);
+    ran = total('tests') - total('skipped');
+    failed = total('failures') + total('errors');
+  } else if (module === 'unittest') {
+    const totals = [...output.matchAll(/^Ran (\d+) tests? in /gm)];
+    const status = [...output.matchAll(/^(OK|FAILED)\b(?: \(([^)]*)\))?\s*$/gm)].at(-1);
+    if (totals.length === 0 || status?.[1] !== 'OK') return 'manca «Ran N tests» con «OK» di unittest';
+    ran = Number(totals.at(-1)[1]) - Number(status[2]?.match(/\bskipped=(\d+)/)?.[1] ?? 0);
+    failed = 0;
+  } else return null;
+  if (failed > 0) return `${failed} test falliti o in errore nel report`;
+  if (ran < minimum) return `${ran} test eseguiti (minimo ${minimum})`;
+  return null;
 }
 
 const failed = [];
 for (const step of STEPS) {
-  const shadow = step.argv[1] === '-m' ? shadowed(step.argv[0]) : null;
-  const r = shadow ? null : runProgram(step.argv, { root: ROOT, allowed, timeoutMs: TIMEOUT_MS });
-  if (r?.status === 0) continue;
+  const viaModule = step.argv[1] === '-m';
+  const shadow = viaModule ? shadowed(step.argv) : null;
+  let why = shadow;
+  let output = '';
+  if (!shadow) {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-harness-check-'));
+    try {
+      const junit = path.join(scratch, 'junit.xml');
+      const pytest = viaModule && step.argv[2] === 'pytest';
+      const r = runProgram([...step.argv, ...(pytest ? [`--junitxml=${junit}`] : [])], { root: ROOT, allowed, timeoutMs: TIMEOUT_MS });
+      output = r.output;
+      if (r.status !== 0) why = r.status === null ? 'non parte' : `exit ${r.status}`;
+      else if (viaModule) {
+        const proof = missingEvidence(step.argv[2], r.output, junit);
+        why = proof && `nessuna prova che i test siano girati: ${proof}`;
+      }
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+  if (!why) continue;
   failed.push(step.name);
-  console.log(`::check:: ${step.name} ROSSO (${shadow ?? (r.status === null ? 'non parte' : `exit ${r.status}`)})`);
-  if (r?.output.trim()) console.log(r.output.trimEnd());
+  console.log(`::check:: ${step.name} ROSSO (${why})`);
+  if (output.trim()) console.log(output.trimEnd());
 }
 if (STEPS.length === 0) console.log('::check:: ROSSO · nessun passo configurato');
 else console.log(failed.length === 0 ? `::check:: VERDE · ${STEPS.length} passi` : `::check:: ROSSO · ${failed.join(', ')}`);

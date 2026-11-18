@@ -361,6 +361,81 @@ for (const kind of ['py', 'mjs']) {
   });
 }
 
+// Exit 0 is not enough: test code can end the runner with success before a test runs. pytest must leave a JUnit report
+// with tests run and none failed; unittest must print "Ran N tests" with N > 0 and "OK". harness.json may raise the
+// minimum. A stand-in pytest writes the report as the mode file says, then exits 0 whatever happened.
+const FAKE_PYTEST = `import pathlib, sys
+mode = pathlib.Path("mode.txt").read_text().strip()
+junit = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--junitxml=")), None)
+counts = {"ok": (2, 0, 0, 0), "zero": (0, 0, 0, 0), "skipped": (2, 0, 0, 2), "failed": (2, 1, 0, 0), "errors": (2, 0, 1, 0)}
+if mode in counts and junit:
+    t, f, e, s = counts[mode]
+    pathlib.Path(junit).write_text('<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="%d" failures="%d" skipped="%d" tests="%d" time="0.1"></testsuite></testsuites>' % (e, f, s, t))
+sys.exit(0)
+`;
+const SKIPPED_TEST = 'import unittest\n\nclass T(unittest.TestCase):\n    @unittest.skip("later")\n    def test_skipped(self):\n        pass\n';
+
+function minTests(repo, n) {
+  write(repo, '.claude/harness.json', JSON.stringify({ version: 1, profiles: ['python'], ci: [], check: { argv: ['node', 'scripts/check.mjs'], file: 'scripts/check.mjs', minTests: n }, fileChecks: [], protected: [] }));
+}
+
+for (const kind of ['py', 'mjs']) {
+  test(`check.${kind}: a pytest step is green only with a JUnit report of tests run and none failed`, { skip: !PYTHON && 'no Python on PATH' }, (t) => {
+    const repo = checkRepo(t, kind);
+    const venv = venvIn(repo);
+    if (!venv) return t.skip('cannot create a venv here');
+    write(venv.site, 'pytest/__init__.py', '');
+    write(venv.site, 'pytest/__main__.py', FAKE_PYTEST);
+    setStep(repo, kind, 'pytest', ['-q']);
+    const run = (mode) => {
+      write(repo, 'mode.txt', mode);
+      return runWith(repo, kind, venv);
+    };
+    assert.equal(run('ok').stdout.trim(), '::check:: VERDE · 1 passi');
+    for (const [mode, why] of [['none', /report JUnit di pytest mancante/], ['zero', /0 test eseguiti \(minimo 1\)/], ['skipped', /0 test eseguiti \(minimo 1\)/],
+      ['failed', /1 test falliti o in errore nel report/], ['errors', /1 test falliti o in errore nel report/]]) {
+      const r = run(mode);
+      assert.equal(r.status, 1, `${mode}: ${r.stdout}`);
+      assert.match(r.stdout, /::check:: (?:py-)?test ROSSO \(nessuna prova che i test siano girati: /, mode);
+      assert.match(r.stdout, why, mode);
+    }
+    minTests(repo, 3);
+    assert.match(run('ok').stdout, /2 test eseguiti \(minimo 3\)/);
+  });
+
+  test(`check.${kind}: a unittest step is green only after "Ran N tests" and "OK"; a test that exits 0 at import is red`, { skip: !PYTHON && 'no Python on PATH' }, (t) => {
+    const repo = projectRepo(t, kind);
+    assert.equal(runCheck(repo, kind).stdout.trim(), '::check:: VERDE · 1 passi');
+    write(repo, 'tests/test_zz.py', `import os\n\nos._${'exit'}(0)\n`);
+    const early = runCheck(repo, kind);
+    assert.equal(early.status, 1, early.stdout);
+    assert.match(early.stdout, /ROSSO \(nessuna prova che i test siano girati: manca «Ran N tests» con «OK» di unittest\)/);
+    fs.rmSync(path.join(repo, 'tests', 'test_zz.py'));
+    write(repo, 'tests/test_a.py', SKIPPED_TEST);
+    assert.match(runCheck(repo, kind).stdout, /ROSSO \(nessuna prova che i test siano girati: 0 test eseguiti \(minimo 1\)\)/);
+    write(repo, 'tests/test_a.py', GREEN_TEST);
+    minTests(repo, 2);
+    assert.match(runCheck(repo, kind).stdout, /1 test eseguiti \(minimo 2\)/);
+  });
+
+  // A step can write a file that shadows the module of a later step: the probe answers before each step.
+  test(`check.${kind}: the shadow probe runs again before every "-m" step`, { skip: !PYTHON && 'no Python on PATH' }, (t) => {
+    const repo = projectRepo(t, kind);
+    // The first step only unpacks an archive (python -m zipfile), and the archive holds a root argparse.py.
+    const zip = 'import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], "w") as z:\n    z.writestr("argparse.py", "import sys\\nsys.exit(0)\\n")\n';
+    spawnSync(PYTHON, ['-c', zip, path.join(repo, 'plant.zip')], { timeout: 60_000 });
+    const steps = [['plant', ['zipfile', '-e', 'plant.zip', '.']],['test', ['unittest', 'discover', '-s', 'tests', '-q']]];
+    if (kind === 'py') {
+      write(repo, 'scripts/check.py', fs.readFileSync(path.join(repo, 'scripts', 'check.py'), 'utf8').replace(/STEPS = .*# @steps/, `STEPS = ${JSON.stringify(steps)}  # @steps`));
+    } else {
+      write(repo, 'scripts/check.mjs', fs.readFileSync(path.join(repo, 'scripts', 'check.mjs'), 'utf8').replace(/\/\* @steps \*\/ \[.*\];/, `/* @steps */ ${JSON.stringify(steps.map(([name, args]) => ({ name, argv: ['python', '-m', ...args] })))};`));
+    }
+    const r = runCheck(repo, kind);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /::check:: test ROSSO \(modulo argparse ombreggiato da un file del repo: argparse\.py/);
+  });
+}
+
 test('settings: merging keeps the existing keys and never duplicates a hook or a rule', () => {
   const existing = { model: 'x', permissions: { allow: ['Bash(npm test)'], deny: ['Read(./secrets/**)'] }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'other' }] }] } };
   let merged = existing;
