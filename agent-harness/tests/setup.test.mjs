@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { globMatch, protectionRules, validateConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
+import { canonical, globMatch, protectionRules, validateConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { LAYERS, denyRules, mergeSettings, SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
 import { scanDiff } from '../skills/setup/assets/claude/hooks/weakening.mjs';
 import { APPLY_LAYER, ASSETS, PLUGIN, git, tempDir, write } from './helpers.mjs';
@@ -106,6 +106,16 @@ test('setup: S6 adds the local settings to .gitignore once, keeping the content 
     assert.equal(r.status, 0, r.stderr);
     assert.equal(fs.existsSync(path.join(ignored, '.gitignore')) && fs.readFileSync(path.join(ignored, '.gitignore'), 'utf8'), files['.gitignore'] ?? false, `already ignored by ${Object.keys(files)[0]}: left as it is`);
   }
+});
+
+// H-2: pytest 9 reads pytest.toml and .pytest.toml before pyproject.toml; the Python profile protects them like
+// pytest.ini, case variants included (the guard and the CI judge canonical forms).
+test('setup: the Python profile protects pytest.toml and .pytest.toml, in any folder and any case', () => {
+  const rules = protectionRules(validateConfig(JSON.parse(fs.readFileSync(path.join(ASSETS, 'claude', 'harness.python.json'), 'utf8'))));
+  for (const rel of ['pytest.toml', '.pytest.toml', 'sub/pytest.toml', 'PYTEST.TOML', 'Sub/.Pytest.Toml']) {
+    assert.ok(rules.some((r) => globMatch(r.glob, canonical(rel))), rel);
+  }
+  assert.ok(!rules.some((r) => globMatch(r.glob, canonical('pytest_plugin.toml'))), 'only those names');
 });
 
 test('setup: refuses main, a dirty tree and a layer without its prerequisites', (t) => {
