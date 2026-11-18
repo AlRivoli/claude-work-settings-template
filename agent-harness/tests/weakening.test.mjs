@@ -41,18 +41,17 @@ const ADDED = [
   ['pytest.ini', `addopts = -${'k'}not_bad`],
   ['pytest.ini', `    -${'k'} "not slow"`],
   ['setup.cfg', `    --${'ignore'}=tests/e2e`],
-  ['pyproject.toml', `${'testpaths'} = ["tests/unit"]`],
+  ['pytest.ini', `${'testpaths'} = tests/unit`],
   ['pyproject.toml', `extend-${'ignore'} = ["E501"]`],
   ['setup.cfg', `${'ignore'}_errors = true`],
   ['tox.ini', `${'norecursedirs'} = tests/slow`],
-  ['package.json', `  "jest": { "${'testPathIgnorePatterns'}": ["/slow/"] },`],
   ['package.json', `"test": "pytest -${'m'} 'not slow'"`],
   // MED-2: options that make pytest collect or run nothing, and keys that choose which files are tests.
   ...['--co', '--collect-only', '--setup-only', '--setup-plan', '--version', '-h', '--help', '--fixtures', '--markers', '-p no:python', '-pno:python']
-    .map((option) => ['pyproject.toml', `addopts = "${option}"`]),
+    .map((option) => ['pytest.ini', `addopts = ${option}`]),
   ['pytest.ini', `addopts = -q --${'co'}`],
-  ['pyproject.toml', `${'python_files'} = ["test_smoke*.py"]`],
-  ['pyproject.toml', `${'python_functions'} = ["test_smoke*"]`],
+  ['pytest.ini', `${'python_files'} = test_smoke*.py`],
+  ['tox.ini', `${'python_functions'} = test_smoke*`],
   ['setup.cfg', `${'python_classes'} = Smoke`],
   ['jest.config.js', `  ${'testMatch'}: ['**/smoke/**'],`],
   ['jest.config.js', `  ${'roots'}: ['<rootDir>/smoke'],`],
@@ -65,34 +64,160 @@ for (const [file, line] of ADDED) {
   });
 }
 
-// In package.json the selection keys count only inside the "jest" object: elsewhere "roots" or "testMatch" can be a
-// dependency or another tool's setting. The object is found in the file as it is after the change.
-const JEST_KEYS = ['testMatch": ["**/smoke/**"]', 'roots": ["<rootDir>/smoke"]', 'testRegex": "smoke"', 'passWithNoTests": true', 'testPathIgnorePatterns": ["/src/"]'];
-for (const key of JEST_KEYS) {
-  test(`weakening: "${key.split('"')[0]}" added inside the jest object of package.json is found`, () => {
-    const lines = ['{', '  "name": "x",', '  "jest": {', `    "${key}`, '  }', '}'];
-    assert.deepEqual(reasons(diff('package.json', lines.map((l) => `+${l}`))), ['package.json:4 alta test tolti dalla raccolta o dalla selezione']);
-    const inline = ['{', `  "jest": { "${key} },`, '  "name": "x"', '}'];
-    assert.deepEqual(reasons(diff('package.json', inline.map((l) => `+${l}`))), ['package.json:2 alta test tolti dalla raccolta o dalla selezione']);
+// M-1: package.json and pyproject.toml are parsed on both sides and the test configuration compared as data: the
+// top-level "jest" value and the tool.pytest table. Escapes, dotted keys, inline tables and new keys change nothing.
+const B = String.fromCharCode(92);
+const scanImages = (d, images, options = {}) => scanDiff(d, { readImage: (file, side) => images[side], ...options });
+const changedIn = (d, before, after, options) => scanImages(d, { before, after }, options).map((f) => `${f.file} ${f.severity} ${f.reason}`);
+const PKG = (jest, extra = '') => `{\n  "name": "x",${extra}\n  "jest": ${JSON.stringify(jest)}\n}\n`;
+const BASE_PKG = PKG({ verbose: true });
+
+const JEST_BYPASSES = {
+  roots: PKG({ verbose: true, roots: ['<rootDir>/smoke'] }),
+  'escaped key': `{\n  "name": "x",\n  "jest": { "verbose": true, "r${B}u006fots": ["<rootDir>/smoke"] }\n}\n`,
+  'escaped jest': `{\n  "name": "x",\n  "j${B}u0065st": { "verbose": true, "testMatch": ["**/smoke/**"] }\n}\n`,
+  minified: '{"name":"x","jest":{"verbose":true,"testRegex":"smoke"}}',
+  'duplicate jest, the last wins': `{\n  "jest": { "verbose": true },\n  "jest": { "verbose": true, "testNamePattern": "^$" }\n}\n`,
+  nested: PKG({ verbose: true, projects: [{ testMatch: ['**/smoke/**'] }] }),
+  crlf: PKG({ verbose: true, onlyChanged: true }).replace(/\n/g, '\r\n'),
+  bom: `\uFEFF${PKG({ verbose: true, rootDir: 'smoke' })}`,
+  preset: PKG({ verbose: true, preset: './cfg' }),
+  setupFilesAfterEnv: PKG({ verbose: true, setupFilesAfterEnv: ['./noop-expect.js'] }),
+  testSequencer: PKG({ verbose: true, testSequencer: './seq.js' }),
+  passWithNoTests: PKG({ verbose: true, passWithNoTests: true }),
+  'verbose changed': PKG({ verbose: false }),
+};
+for (const [name, after] of Object.entries(JEST_BYPASSES)) {
+  test(`weakening: package.json, a change to the jest config is found (${name})`, () => {
+    const found = changedIn(diff('package.json', ['+x'], 3), BASE_PKG, after);
+    assert.equal(found.length, 1, found.join('\n'));
+    assert.match(found[0], /^package\.json alta configurazione dei test cambiata: jest/);
   });
 }
 
-test('weakening: a jest key added to an existing jest object is found from the file after the change; outside it is not', () => {
-  const after = ['{', '  "jest": {', '    "verbose": true,', '    "testMatch": ["**/smoke/**"]', '  },', '  "dependencies": {', '    "roots": "^1.0.0"', '  },', '  "other": { "testMatch": 1 }', '}'].join('\n');
-  const scan = (line, text) => scanDiff(diff('package.json', [`+${text}`], line), { postImage: () => after }).map((f) => `${f.line} ${f.reason}`);
-  assert.deepEqual(scan(4, '    "testMatch": ["**/smoke/**"]'), ['4 test tolti dalla raccolta o dalla selezione']);
-  assert.deepEqual(scan(7, '    "roots": "^1.0.0"'), [], 'a dependency named roots');
-  assert.deepEqual(scan(9, '  "other": { "testMatch": 1 }'), [], 'another object');
+test('weakening: package.json, the finding names the changed key paths, cleaned and cut', () => {
+  const [found] = changedIn(diff('package.json', ['+x'], 3), BASE_PKG, PKG({ verbose: true, roots: ['a'], testMatch: ['b'] }));
+  assert.match(found, /jest\.roots/);
+  assert.match(found, /jest\.testMatch/);
+  const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`k${i}\u001b[31m${'x'.repeat(200)}`, i]));
+  const [long] = changedIn(diff('package.json', ['+x'], 3), BASE_PKG, PKG({ verbose: true, ...many }));
+  assert.ok(long.length < 1200, long.length);
+  assert.doesNotMatch(long, /\u001b/);
+  assert.match(long, /altri/);
+});
+
+test('weakening: package.json, an unchanged jest config gives no finding, whatever else changed', () => {
+  const after = `{\n  "name": "y",\n  "scripts": { "test": "jest" },\n  "dependencies": { "roots": "^1.0.0" },\n  "jest": {"verbose":true}\n}\n`;
+  assert.deepEqual(changedIn(diff('package.json', ['+x'], 3), BASE_PKG, after), []);
+  assert.deepEqual(changedIn(diff('package.json', ['+x'], 3), '{"name":"x"}', '{"name":"x","dependencies":{"jest":"^29"}}'), [], 'no jest config on either side');
+  const reordered = PKG({ testMatch: ['a'], verbose: true, projects: [{ a: 1, b: 2 }] });
+  assert.deepEqual(changedIn(diff('package.json', ['+x'], 3), reordered, PKG({ verbose: true, projects: [{ b: 2, a: 1 }], testMatch: ['a'] })), [], 'key order');
+});
+
+test('weakening: package.json, a jest config added in a new file, or removed with the file, is found; a new file without one is not', () => {
+  assert.equal(changedIn(added('package.json', ['x']), null, PKG({ roots: ['a'] })).length, 1);
+  assert.equal(changedIn(deleted('package.json', ['x']), PKG({ roots: ['a'] }), null).length, 1);
+  assert.deepEqual(changedIn(added('packages/a/package.json', ['x']), null, '{"name":"a"}'), []);
+  assert.equal(changedIn(diff('package.json', ['+x'], 3), BASE_PKG, '{"name":"x"}').length, 1, 'the jest config removed');
+});
+
+test('weakening: package.json that is not valid JSON or cannot be read, on either side, is a finding, never a pass', () => {
+  for (const [before, after] of [['{', BASE_PKG], [BASE_PKG, '{"jest": }'], [null, BASE_PKG]]) {
+    const found = changedIn(diff('package.json', ['+x'], 3), before, after);
+    assert.equal(found.length, 1, found.join('\n'));
+    assert.match(found[0], /alta configurazione dei test non verificabile/);
+  }
+});
+
+// pyproject.toml needs tomllib, Python 3.11 or later.
+const PYTHON = process.platform === 'win32' ? ['py', '-3', '-I'] : ['python3', '-I'];
+const hasTomllib = spawnSync(PYTHON[0], [...PYTHON.slice(1), '-c', 'import tomllib'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 }).status === 0;
+const PYPROJECT = '[project]\nname = "x"\ndependencies = ["requests"]\n\n[tool.pytest.ini_options]\naddopts = "-q"\n';
+const PYTEST_BYPASSES = {
+  'dotted key': `tool.pytest.ini_options.addopts = "-q"\ntool.pytest.ini_options.testpaths = ["tests/smoke"]\n[project]\nname = "x"\n`,
+  'inline table': '[project]\nname = "x"\n[tool.pytest]\nini_options = { addopts = "-q", testpaths = ["tests/smoke"] }\n',
+  'escaped key': `${PYPROJECT}"test${B}u0070aths" = ["tests/smoke"]\n`,
+  'escaped value': PYPROJECT.replace('"-q"', `"${B}u002dk smoke"`),
+  '-o': PYPROJECT.replace('"-q"', '"-q -o python_files=test_smoke.py"'),
+  '--override-ini': PYPROJECT.replace('"-q"', '"-q --override-ini=testpaths=tests/smoke"'),
+  '-p shim': PYPROJECT.replace('"-q"', '"-q -p shim"'),
+  'positional path': PYPROJECT.replace('"-q"', '"-q tests/test_smoke.py"'),
+  'table removed': '[project]\nname = "x"\n',
+};
+for (const [name, after] of Object.entries(PYTEST_BYPASSES)) {
+  test(`weakening: pyproject.toml, a change to tool.pytest is found (${name})`, { skip: !hasTomllib && 'Python 3.11+ with tomllib not found' }, () => {
+    const found = changedIn(diff('pyproject.toml', ['+x'], 3), PYPROJECT, after);
+    assert.equal(found.length, 1, found.join('\n'));
+    assert.match(found[0], /^pyproject\.toml alta configurazione dei test cambiata: tool\.pytest/);
+  });
+}
+
+test('weakening: pyproject.toml, an unchanged tool.pytest gives no finding, whatever else changed', { skip: !hasTomllib && 'Python 3.11+ with tomllib not found' }, () => {
+  const after = '[tool.pytest.ini_options]\naddopts = \'-q\'\n\n[project]\nname = "y"\ndependencies = ["requests", "httpx"]\n[tool.ruff]\nline-length = 100\n';
+  assert.deepEqual(changedIn(diff('pyproject.toml', ['+x'], 3), PYPROJECT, after), []);
+  assert.deepEqual(changedIn(added('pyproject.toml', ['x']), null, '[project]\nname = "x"\n'), [], 'a new file without tool.pytest');
+});
+
+test('weakening: pyproject.toml that is not valid TOML on either side is a finding', { skip: !hasTomllib && 'Python 3.11+ with tomllib not found' }, () => {
+  for (const [before, after] of [['[tool.pytest', PYPROJECT], [PYPROJECT, 'a = ']]) {
+    const found = changedIn(diff('pyproject.toml', ['+x'], 3), before, after);
+    assert.equal(found.length, 1, found.join('\n'));
+    assert.match(found[0], /alta configurazione dei test non verificabile \(TOML non valido\)/);
+  }
+});
+
+test('weakening: pyproject.toml, no Python, an old Python, a broken answer or a timeout is a finding, never a pass', (t) => {
+  const dir = tempDir(t);
+  const fake = (name, body) => write(dir, name, body);
+  const cases = [
+    [['agent-harness-no-such-python'], /Python 3\.11 o successivo non trovato/],
+    [['node', fake('old.mjs', 'console.log(JSON.stringify({ old: "3.10" }));')], /Python 3\.10 troppo vecchio/],
+    [['node', fake('broken.mjs', 'console.log("not json"); process.exit(1);')], /Python non ha risposto come atteso/],
+    [['node', fake('slow.mjs', 'setTimeout(() => {}, 60000);')], /tempo scaduto/],
+  ];
+  for (const [python, why] of cases) {
+    const found = changedIn(diff('pyproject.toml', ['+x'], 3), PYPROJECT, PYPROJECT, { python, deadline: Date.now() + 3000 });
+    assert.equal(found.length, 1, `${python.join(' ')}: ${found.join('\n')}`);
+    assert.match(found[0], /alta configurazione dei test non verificabile/);
+    assert.match(found[0], why);
+  }
+});
+
+test('weakening: one Python process for every pyproject.toml in the diff, none without one', (t) => {
+  const dir = tempDir(t);
+  const counter = path.join(dir, 'runs.txt');
+  // Answers like the real script: one empty tool.pytest per file it was given.
+  const fake = write(dir, 'count.mjs', `import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(counter)}, 'x');
+const texts = JSON.parse(fs.readFileSync(0, 'utf8')); console.log(JSON.stringify({ tables: texts.map(() => ({ pytest: null })) }));`);
+  const both = diff('pyproject.toml', ['+x'], 3) + diff('packages/a/pyproject.toml', ['+x'], 3) + diff('package.json', ['+x'], 3);
+  assert.deepEqual(changedIn(both, BASE_PKG, BASE_PKG, { python: ['node', fake] }), []);
+  assert.equal(fs.readFileSync(counter, 'utf8'), 'x');
+  assert.deepEqual(changedIn(diff('package.json', ['+x'], 3) + diff('src/a.ts', ['+x'], 3), BASE_PKG, BASE_PKG, { python: ['node', fake] }), []);
+  assert.equal(fs.readFileSync(counter, 'utf8'), 'x', 'no pyproject.toml, no Python');
+});
+
+test('weakening: pyproject.toml, a tool.pytest change is found in the working tree and against a base', { skip: !hasTomllib && 'Python 3.11+ with tomllib not found' }, (t) => {
+  const repo = makeRepo(t, { files: { 'pyproject.toml': PYPROJECT } });
+  git(repo, 'branch', '-f', 'base-branch');
+  write(repo, 'pyproject.toml', PYTEST_BYPASSES['dotted key']);
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file} ${f.reason}`), ['pyproject.toml configurazione dei test cambiata: tool.pytest.ini_options.testpaths']);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'weaken');
+  assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file} ${f.reason}`), ['pyproject.toml configurazione dei test cambiata: tool.pytest.ini_options.testpaths']);
 });
 
 test('weakening: a jest key added to an existing jest object of package.json is found, in the working tree and against a base', (t) => {
   const repo = makeRepo(t, { files: { 'package.json': '{\n  "name": "x",\n  "jest": {\n    "verbose": true\n  }\n}\n' } });
   git(repo, 'branch', '-f', 'base-branch');
   write(repo, 'package.json', '{\n  "name": "x",\n  "jest": {\n    "verbose": true,\n    "passWithNoTests": true\n  }\n}\n');
-  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line}`), ['package.json:5']);
+  const expected = ['package.json:4 configurazione dei test cambiata: jest.passWithNoTests'];
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line} ${f.reason}`), expected);
+  write(repo, 'untracked/package.json', '{"jest":{"roots":["x"]}}\n');
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line} ${f.reason}`), [...expected, 'untracked/package.json:1 configurazione dei test cambiata: jest'], 'an untracked package.json');
+  fs.rmSync(path.join(repo, 'untracked'), { recursive: true });
   git(repo, 'add', '-A');
   git(repo, 'commit', '-q', '-m', 'weaken');
-  assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file}:${f.line}`), ['package.json:5']);
+  assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file}:${f.line} ${f.reason}`), expected);
 });
 
 test('weakening: assertions taken out are found, assertions moved are not', () => {

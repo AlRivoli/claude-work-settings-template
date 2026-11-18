@@ -478,12 +478,15 @@ function isExecutable(file) {
   }
 }
 
-/** { command, prefix } for a program name, or null. JS tools run as the current Node plus their bin file. */
-export function resolveProgram(name, root = ROOT) {
+/**
+ * { command, prefix } for a program name, or null. JS tools run as the current Node plus their bin file.
+ * `systemOnly`: only the absolute entries of PATH, for a program the harness itself relies on.
+ */
+export function resolveProgram(name, root = ROOT, { systemOnly = false } = {}) {
   if (typeof name !== 'string' || !PROGRAM_NAME.test(name)) return null;
   if (name === 'node') return { command: process.execPath, prefix: [] };
   // git is built in, so the repo must not be able to shadow it with a package or a venv entry of the same name.
-  const local = name !== 'git';
+  const local = name !== 'git' && !systemOnly;
   const js = local ? jsBin(name, root) : null;
   if (js) return { command: process.execPath, prefix: [js] };
   const win = process.platform === 'win32';
@@ -503,16 +506,17 @@ export function resolveProgram(name, root = ROOT) {
 }
 
 /**
- * Runs an argv from the allowlist with `shell: false`. Never throws.
+ * Runs an argv from the allowlist with `shell: false`. Never throws. `input` is written to stdin, which is then
+ * closed; without it stdin is closed from the start. `systemOnly` as in resolveProgram.
  * Returns { status: number|null, output, missing, timedOut, code }; status null means it did not start or finish,
  * and `code` is then the error code (ENOBUFS: the output outgrew the buffer).
  */
-export function runProgram(argv, { root = ROOT, allowed, timeoutMs = 120_000 } = {}) {
+export function runProgram(argv, { root = ROOT, allowed, timeoutMs = 120_000, input, systemOnly = false } = {}) {
   const [name, ...args] = argv;
   if (!allowed?.has(name)) return { status: null, output: `programma non ammesso: ${quote(name)}`, missing: false, timedOut: false };
   // spawnSync reads a timeout of 0 as "none": a budget already spent must not turn into an unlimited run.
   if (!(timeoutMs > 0)) return { status: null, output: `${name}: tempo scaduto`, missing: false, timedOut: true };
-  const program = resolveProgram(name, root);
+  const program = resolveProgram(name, root, { systemOnly });
   if (!program) return { status: null, output: `${name}: non trovato nelle cartelle del repo né nel PATH`, missing: true, timedOut: false };
   const r = spawnSync(program.command, [...program.prefix, ...args], {
     cwd: root,
@@ -521,7 +525,8 @@ export function runProgram(argv, { root = ROOT, allowed, timeoutMs = 120_000 } =
     timeout: timeoutMs,
     maxBuffer: 16 * 1024 * 1024,
     windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe'], // a tool that waits for input must not hang a hook or the check
+    stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], // a tool that waits for input must not hang a hook or the check
+    input,
   });
   if (r.error) {
     const timedOut = r.error.code === 'ETIMEDOUT';

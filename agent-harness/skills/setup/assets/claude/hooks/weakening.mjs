@@ -11,7 +11,13 @@
 //                                                    by the rules of this copy: CI runs it from a checkout of the base
 //
 // One line per finding, "file:line · severity · reason" (with --protected, one path per line); exit 1 with
-// findings, 0 without, 2 when it cannot run. Time O(diff lines), space O(files in the diff).
+// findings, 0 without, 2 when it cannot run. Time O(diff lines), space O(files in the diff); plus, for each changed
+// package.json and pyproject.toml, O(file size) to read and compare both sides, and one Python process in all when
+// at least one pyproject.toml changed.
+//
+// Test configuration that the check's runners read as data is compared as data: the top-level "jest" value of a
+// package.json and the tool.pytest table of a pyproject.toml, parsed on both sides. Any difference is a finding;
+// a side that cannot be parsed or read is one too. Other configuration files are read line by line.
 //
 // Assertions: a file that keeps existing must not lose more than it gains. A deleted file, or one renamed to a name
 // the runner does not collect (a.test.ts.off), loses all of its own when its name is a test name or its lines define
@@ -20,6 +26,7 @@
 // tests on purpose is a change a person approves. Known limit: trivial assertions added to some test file offset a
 // deletion just as well, so the balance tells a person where to look, it does not prove the tests survived.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROOT, STATUS_FILE, canonical, gitScanConfig, globMatch, loadConfig, protectionRules, readDiff, runProgram, sanitize, timeLeft } from './lib.mjs';
@@ -64,8 +71,6 @@ const CONFIG_OPTION = {
 // Keys that choose where tests are collected and which files, classes or functions are tests.
 const SELECTION_KEYS = 'testpaths|norecursedirs|\\w*PathIgnorePatterns|ignorePatterns|python_(?:files|classes|functions)|testMatch|testRegex|roots|passWithNoTests';
 const CONFIG_KEY = { severity: 'alta', reason: SELECTION, re: new RegExp(`^\\s*["']?(?:${SELECTION_KEYS})["']?\\s*[:=](?!=)`) };
-// The same keys inside the "jest" object of package.json, anywhere on the line ("jest": { "roots": [...] }).
-const JEST_KEY = new RegExp(`"(?:${SELECTION_KEYS})"\\s*:`);
 // Keys that switch a lint, type or coverage rule off (extend-ignore, ignore_errors, per-file-ignores). Not in
 // package.json, where "ignore" is also the name of a common dependency. "pkg-ignore==1.0" is a requirement, not a key.
 const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: /^\s*["']?(?=[a-z_])[\w.-]*ignore[\w.-]*["']?\s*[:=](?!=)/i };
@@ -81,39 +86,130 @@ const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|cove
 const THRESHOLD = /\b((?:[\w-]*(?:threshold|fail[_-]under)[\w-]*)|branches|functions|lines|statements)["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i;
 
 const C_ESCAPES = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
-const PACKAGE_JSON = /(?:^|\/)package\.json$/i;
-const JEST_OPEN = /"jest"\s*:\s*\{/y;
+
+// ------------------------------------------------------------------------------- test configuration as data
+
+// The files whose test configuration is compared as data, and what of them: jest reads the "jest" value of
+// package.json, pytest the tool.pytest table of pyproject.toml.
+const TEST_CONFIG = [
+  { re: /(?:^|\/)package\.json$/i, kind: 'json' },
+  { re: /(?:^|\/)pyproject\.toml$/i, kind: 'toml' },
+];
+const CHANGED = 'configurazione dei test cambiata';
+const UNVERIFIABLE = (why) => `configurazione dei test non verificabile (${why}): va guardata da una persona`;
+
+// tomllib needs Python 3.11. -I: no user site, no PYTHON* variables, no current folder on sys.path, so nothing from
+// the repo is imported. The texts come on stdin, the tables go back as one JSON line.
+export const PYTHON = process.platform === 'win32' ? ['py', '-3', '-I'] : ['python3', '-I'];
+const PYTEST_TABLES = `import json, math, sys
+if sys.version_info < (3, 11):
+    print(json.dumps({"old": "%d.%d" % sys.version_info[:2]}))
+    sys.exit(0)
+import tomllib
+def plain(v):
+    if isinstance(v, dict):
+        return {str(k): plain(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [plain(x) for x in v]
+    if isinstance(v, float) and not math.isfinite(v):
+        return repr(v)
+    if isinstance(v, (str, int, float, bool)):
+        return v
+    return str(v)
+tables = []
+for text in json.loads(sys.stdin.buffer.read().decode("utf-8")):
+    try:
+        doc = tomllib.loads(text) if text is not None else {}
+    except Exception:
+        tables.append({"error": "toml"})
+        continue
+    tool = doc.get("tool")
+    tables.append({"pytest": plain(tool["pytest"]) if isinstance(tool, dict) and "pytest" in tool else None})
+sys.stdout.write(json.dumps({"tables": tables}) + "\\n")
+`;
+
+/** The tool.pytest table of each TOML text (null: no file), as { pytest } or { error }; or { failed: why } for all. */
+function pytestTables(texts, python, deadline) {
+  const r = runProgram([...python, '-c', PYTEST_TABLES], {
+    root: os.tmpdir(), allowed: new Set([python[0]]), systemOnly: true, input: JSON.stringify(texts), timeoutMs: timeLeft(deadline, 60_000),
+  });
+  if (r.missing) return { failed: 'Python 3.11 o successivo non trovato' };
+  if (r.timedOut) return { failed: 'tempo scaduto' };
+  let answer = null;
+  try {
+    answer = JSON.parse(r.output.split(/\r?\n/).reverse().find((l) => l.startsWith('{')) ?? '');
+  } catch {
+    // judged below
+  }
+  if (r.status === 0 && typeof answer?.old === 'string') return { failed: `Python ${answer.old.slice(0, 10)} troppo vecchio per tomllib, serve 3.11` };
+  if (r.status !== 0 || !Array.isArray(answer?.tables) || answer.tables.length !== texts.length) return { failed: 'Python non ha risposto come atteso' };
+  return { tables: answer.tables };
+}
+
+const MAX_PATHS = 5;
+const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const own = (o, k) => (Object.hasOwn(o, k) ? o[k] : undefined);
+
+/** Key paths where two parsed values differ: keys added, removed or changed. O(size of both values). */
+function changedPaths(a, b, at, out = []) {
+  if (isPlain(a) && isPlain(b)) {
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) changedPaths(own(a, k), own(b, k), `${at}.${k}`, out);
+  } else if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) {
+    a.forEach((v, i) => changedPaths(v, b[i], `${at}[${i}]`, out));
+  } else if (a !== b) out.push(at);
+  return out;
+}
+
+/** The finding for a test configuration that differs between the two sides, or null. */
+function configChange(config, before, after) {
+  const paths = changedPaths(before, after, config.root);
+  if (paths.length === 0) return null;
+  const shown = paths.slice(0, MAX_PATHS).map((p) => sanitize(p).slice(0, 80)).join(', ');
+  const more = paths.length > MAX_PATHS ? ` e altri ${paths.length - MAX_PATHS}` : '';
+  return { file: config.file, line: config.line, severity: 'alta', reason: `${CHANGED}: ${shown}${more}` };
+}
 
 /**
- * Line number (from 1) → the part of that line inside a `"jest": { … }` object of a package.json, so a key counts only
- * there and not in "dependencies" or another tool's block. Strings are skipped, braces counted. O(text length).
+ * Findings for the test configuration files of a diff, compared as data. `readImage(file, side)` gives the text of a
+ * side that exists ("before", "after"), or null when it cannot be read; a side that does not exist is an empty
+ * object. Fails closed: a side that cannot be read or parsed, and a Python that is missing, too old or late, are
+ * findings. O(size of the files); one Python process for all the pyproject.toml files, none without one.
  */
-function jestParts(lines) {
-  const parts = new Map();
-  let depth = 0;
-  lines.forEach((line, index) => {
-    let from = depth > 0 ? 0 : -1;
-    let inString = false;
-    const keep = (to) => parts.set(index + 1, `${parts.get(index + 1) ?? ''}${line.slice(from, to)} `);
-    for (let i = 0; i < line.length; i += 1) {
-      const c = line[i];
-      if (inString) {
-        if (c === '\\') i += 1;
-        else if (c === '"') inString = false;
-      } else if (depth === 0 && c === '"' && ((JEST_OPEN.lastIndex = i), JEST_OPEN.test(line))) {
-        depth = 1;
-        from = JEST_OPEN.lastIndex;
-        i = from - 1;
-      } else if (c === '"') inString = true;
-      else if (depth > 0 && c === '{') depth += 1;
-      else if (depth > 0 && c === '}' && --depth === 0) {
-        keep(i);
-        from = -1;
+function testConfigFindings(configs, readImage, python, deadline) {
+  const findings = [];
+  const unverifiable = (config, why) => findings.push({ file: config.file, line: config.line, severity: 'alta', reason: UNVERIFIABLE(why) });
+  const toml = [];
+  for (const config of configs) {
+    const texts = {};
+    for (const side of ['before', 'after']) {
+      texts[side] = config[side] ? readImage(config.file, side) : null;
+      if (config[side] && typeof texts[side] !== 'string') texts.unreadable = true;
+      else if (texts[side] !== null) texts[side] = texts[side].replace(/^\uFEFF/, '');
+    }
+    if (texts.unreadable) unverifiable(config, 'file non leggibile');
+    else if (config.kind === 'toml') toml.push({ config, texts });
+    else {
+      try {
+        const [before, after] = [texts.before, texts.after].map((t) => (t === null ? {} : JSON.parse(t)));
+        // The top-level value only: jest reads that one, and a "jest" dependency version is not configuration.
+        const change = configChange(config, isPlain(before) ? own(before, 'jest') : undefined, isPlain(after) ? own(after, 'jest') : undefined);
+        if (change) findings.push(change);
+      } catch {
+        unverifiable(config, 'JSON non valido');
       }
     }
-    if (depth > 0) keep(line.length);
-  });
-  return parts;
+  }
+  if (toml.length > 0) {
+    const answer = pytestTables(toml.flatMap(({ texts }) => [texts.before, texts.after]), python, deadline);
+    toml.forEach(({ config }, i) => {
+      if (answer.failed) return unverifiable(config, answer.failed);
+      const [before, after] = answer.tables.slice(2 * i, 2 * i + 2);
+      if (before.error || after.error) return unverifiable(config, 'TOML non valido');
+      const change = configChange(config, before.pytest ?? undefined, after.pytest ?? undefined);
+      if (change) findings.push(change);
+    });
+  }
+  return findings;
 }
 
 /**
@@ -133,10 +229,11 @@ function sideName(text, side) {
 
 /**
  * Findings in a unified diff (`git diff -U0`). Each is { file, line, severity, reason }. Throws on a header it cannot read.
- * `postImage(file)` returns a file as it is after the change, or null: a package.json needs it to know where its
- * "jest" object is, since -U0 shows only the changed lines. Without it, only the lines of the diff are used.
+ * `readImage(file, side)` returns the text of a file before or after the change, or null when it cannot be read:
+ * with it, package.json and pyproject.toml are compared as data (testConfigFindings); without it, as in a unit test
+ * of the line rules, they are not. `python` and `deadline` are for that comparison.
  */
-export function scanDiff(diff, { exclude = HARNESS_OWNED, postImage = () => null } = {}) {
+export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PYTHON, deadline = Infinity } = {}) {
   const findings = [];
   let file = null;
   let skip = true;
@@ -148,17 +245,8 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, postImage = () => null
   let lost = 0;
   let gained = 0;
   let lostAt = null;
+  const configs = [];
   const flush = () => {
-    if (stats?.packageLines) {
-      const text = postImage(stats.file);
-      const lines = typeof text === 'string' ? text.split(/\r?\n/) : [];
-      if (typeof text !== 'string') for (const [n, line] of stats.packageLines) lines[n - 1] = line;
-      const inJest = jestParts(Array.from(lines, (l) => l ?? ''));
-      for (const [n, , added] of stats.packageLines) {
-        const seen = findings.some((f) => f.file === stats.file && f.line === n && f.reason === SELECTION);
-        if (added && !seen && JEST_KEY.test(inJest.get(n) ?? '')) findings.push({ file: stats.file, line: n, severity: 'alta', reason: SELECTION });
-      }
-    }
     if (stats?.deleted) {
       if ((stats.test || stats.definesTests) && stats.removedAsserts > 0) {
         lost += stats.removedAsserts;
@@ -188,24 +276,28 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, postImage = () => null
       if (newName === null && oldName === null) throw new Error('unexpected diff header');
       file = newName ?? oldName;
       skip = exclude.some((g) => globMatch(g, canonical(file)));
+      const kind = TEST_CONFIG.find((c) => c.re.test(file))?.kind;
       stats = skip ? null : {
         file, deleted: newName === null, test: TEST_FILE.test(file), removedAsserts: 0, addedAsserts: 0, firstRemoved: 0, thresholds: new Map(),
-        configFile: THRESHOLD_FILE.test(file), packageLines: PACKAGE_JSON.test(file) ? [] : null,
+        configFile: THRESHOLD_FILE.test(file), kind,
       };
+      // A file with no "---" line is new (an untracked file has none either).
+      if (kind && !skip) configs.push({ file, kind, root: kind === 'json' ? 'jest' : 'tool.pytest', line: 1, before: oldName !== null, after: newName !== null, hunks: 0 });
       continue;
     }
     const hunk = raw.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
     if (hunk) {
       header = false;
       line = Number(hunk[1]);
+      if (stats?.kind && configs.at(-1).hunks++ === 0) configs.at(-1).line = Math.max(line, 1);
       continue;
     }
     if (header || skip) continue;
     if (raw.startsWith('+')) {
       const text = raw.slice(1);
-      // package.json: its selection keys are judged at flush, inside the "jest" object only.
-      const rules = !stats.configFile ? ADDED : [...ADDED, ...(stats.packageLines ? [] : [CONFIG_KEY, CONFIG_OPTION, IGNORE_KEY])];
-      stats.packageLines?.push([line, text, true]);
+      // package.json and pyproject.toml: their test selection is compared as data, not matched line by line. A
+      // package.json script runs every kind of tool, and "ignore" there is a common dependency.
+      const rules = !stats.configFile ? ADDED : stats.kind === 'json' ? ADDED : stats.kind === 'toml' ? [...ADDED, IGNORE_KEY] : [...ADDED, CONFIG_KEY, CONFIG_OPTION, IGNORE_KEY];
       // One finding per reason and line: a general rule and a configuration rule may see the same option.
       const reasonsHere = new Set(rules.filter((rule) => rule.re.test(text)).map((rule) => `${rule.severity}\0${rule.reason}`));
       for (const key of reasonsHere) {
@@ -227,13 +319,11 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, postImage = () => null
       if (stats.deleted && !stats.definesTests) stats.definesTests = TEST_DEFINITION.test(text);
       const t = stats.configFile && text.match(THRESHOLD);
       if (t) stats.thresholds.set(t[1].toLowerCase(), Number(t[2]));
-    } else if (raw.startsWith(' ')) {
-      stats.packageLines?.push([line, raw.slice(1), false]);
-      line += 1;
-    }
+    } else if (raw.startsWith(' ')) line += 1;
   }
   flush();
   if (lost > gained) findings.push({ ...lostAt, severity: 'alta', reason: `asserzioni tolte (${lost - gained})` });
+  if (readImage && configs.length > 0) findings.push(...testConfigFindings(configs, readImage, python, deadline));
   return findings;
 }
 
@@ -263,6 +353,12 @@ function untrackedAsDiff(root, deadline) {
   return { diff, tooLarge };
 }
 
+/** A file as committed in `rev`, raw (no textconv, no filters), or null when git cannot give it. */
+function blob(root, rev, rel, deadline) {
+  const r = git(root, ['cat-file', 'blob', `${rev}:${rel}`], deadline);
+  return r.status === 0 ? r.output : null;
+}
+
 /** A finding for each file no scan could read: fail closed, with the file named. Harness and prose files are not scanned anyway. */
 const unreadable = (files, exclude = HARNESS_OWNED) => files.filter((rel) => !exclude.some((g) => globMatch(g, canonical(rel))))
   .map((file) => ({ file, line: 1, severity: 'alta', reason: 'file troppo grande per la scansione: nessun controllo automatico ha letto cosa cambia, va guardato da una persona' }));
@@ -272,14 +368,15 @@ export function workingTreeFindings(root = ROOT, deadline = Infinity) {
   // Without rename detection a test renamed out of the runner's names shows as deleted, and its assertions count.
   const tracked = readDiff(root, ['--no-renames', 'HEAD'], deadline);
   const untracked = untrackedAsDiff(root, deadline);
-  const postImage = (rel) => {
+  const readImage = (rel, side) => {
+    if (side === 'before') return blob(root, 'HEAD', rel, deadline);
     try {
       return fs.readFileSync(path.join(root, rel), 'utf8');
     } catch {
       return null;
     }
   };
-  return [...unreadable([...tracked.tooLarge, ...untracked.tooLarge]), ...scanDiff(tracked.text + untracked.diff, { postImage })];
+  return [...unreadable([...tracked.tooLarge, ...untracked.tooLarge]), ...scanDiff(tracked.text + untracked.diff, { readImage, deadline })];
 }
 
 /** The merge-base of two refs. Refs never read as options. Throws when git cannot answer. */
@@ -295,11 +392,8 @@ function mergeBase(base, head, root) {
 export function baseFindings(base, root = ROOT) {
   const sha = mergeBase(base, 'HEAD', root);
   const { text, tooLarge } = readDiff(root, ['--no-renames', sha, 'HEAD']);
-  const postImage = (rel) => {
-    const r = git(root, ['show', `HEAD:${rel}`]);
-    return r.status === 0 ? r.output : null;
-  };
-  return [...unreadable(tooLarge), ...scanDiff(text, { postImage })];
+  const readImage = (rel, side) => blob(root, side === 'before' ? sha : 'HEAD', rel);
+  return [...unreadable(tooLarge), ...scanDiff(text, { readImage })];
 }
 
 /**
