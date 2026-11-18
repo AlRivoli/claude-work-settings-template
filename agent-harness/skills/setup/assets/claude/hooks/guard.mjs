@@ -95,7 +95,12 @@ function checkRead(tool, input, cwd) {
     const target = targetOf(p, cwd);
     if (target.problem) deny(`${tool} negato su ${shown(p)}: ${target.problem}.`);
     // Every component, not only the last: "sub/.env/creds" is a secret too, and a Grep on "sub/.env" reads all of it.
-    if (target.absolutes.some((a) => canonical(a).split('/').some(isEnvSecret))) deny(`${tool} negato su ${shown(p)}. ${ENV_DENIED}`);
+    // Inside the repo only the part below the root counts, or a repo kept under a folder named ".envx" could not be read.
+    const envFolder = target.absolutes.some((a) => {
+      const rel = path.relative(ROOT, a);
+      return canonical(rel === '' || isInside(ROOT, a) ? rel : a).split('/').some(isEnvSecret);
+    });
+    if (envFolder) deny(`${tool} negato su ${shown(p)}. ${ENV_DENIED}`);
     if (target.basenames.some(isKeyFile)) deny(`${tool} negato su ${shown(p)}. ${KEY_DENIED}`);
   }
   const pattern = tool === 'Glob' ? input.pattern : input.glob;

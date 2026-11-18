@@ -9,7 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { GREP_SECRET_EXCLUDES, stopCounterDir } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { ENV_SECRET_NAMES, KEY_NAMES } from '../skills/setup/scripts/apply-layer.mjs';
-import { WIN, baseConfig, git, makeRepo, runHook, sessionId, tempDir, write, write$ } from './helpers.mjs';
+import { HOOKS, WIN, baseConfig, git, makeRepo, runHook, sessionId, tempDir, write, write$ } from './helpers.mjs';
 
 const denied = (r) => r.status === 2 && /agent-harness/.test(r.stderr);
 const silent = (r) => r.status === 0 && r.stdout === '' && r.stderr === '';
@@ -203,6 +203,18 @@ test('read guard: Read and Grep are denied on a private key, a key backup or a p
   for (const p of ['src/keys.ts', 'docs/pem-format.md', 'apps/web/.env.example', 'src/environment/x.ts', 'id_rsa_helper.ts']) {
     assert.ok(silent(runHook(repo, 'guard.mjs', { tool_name: 'Read', tool_input: { file_path: p } })), `Read ${p} denied`);
   }
+});
+
+test('read guard: a folder above the repo named like .env does not deny every read; one inside it, or outside the repo, does', (t) => {
+  const repo = path.join(tempDir(t), '.envx', 'repo');
+  fs.mkdirSync(path.join(repo, '.claude', 'hooks'), { recursive: true });
+  for (const name of fs.readdirSync(HOOKS)) fs.copyFileSync(path.join(HOOKS, name), path.join(repo, '.claude', 'hooks', name));
+  write(repo, 'src/app.ts', 'x\n');
+  write(repo, 'sub/.env/creds', 'x\n');
+  const read = (file) => runHook(repo, 'guard.mjs', { tool_name: 'Read', tool_input: { file_path: file } });
+  assert.ok(silent(read('src/app.ts')), read('src/app.ts').stderr);
+  assert.ok(denied(read('sub/.env/creds')));
+  assert.ok(denied(read(path.join(path.dirname(repo), 'other', 'x.txt'))), 'outside the repo, every component counts');
 });
 
 test('read guard: Grep and Glob are denied on a .env path or a pattern that names one', (t) => {
