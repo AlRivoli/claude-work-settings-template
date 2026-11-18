@@ -155,8 +155,9 @@ const CHANGED = 'configurazione dei test cambiata';
 const UNVERIFIABLE = (why) => `configurazione dei test non verificabile (${why}): va guardata da una persona`;
 
 // tomllib needs Python 3.11. -I: no user site, no PYTHON* variables, no current folder on sys.path, so nothing from
-// the repo is imported. The texts come on stdin, the tables go back as one JSON line.
-export const PYTHON = process.platform === 'win32' ? ['py', '-3', '-I'] : ['python3', '-I'];
+// the repo is imported. -S: no site module either, so no sitecustomize and no .pth file runs code. The texts come on
+// stdin, the tables go back as one JSON line.
+export const PYTHON = process.platform === 'win32' ? ['py', '-3', '-I', '-S'] : ['python3', '-I', '-S'];
 const PYTEST_TABLES = `import json, math, sys
 if sys.version_info < (3, 11):
     print(json.dumps({"old": "%d.%d" % sys.version_info[:2]}))

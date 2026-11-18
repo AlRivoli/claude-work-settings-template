@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { GAIN_NAMES, baseFindings, checkRunners, protectedChanges, scanDiff, workingTreeFindings } from '../skills/setup/assets/claude/hooks/weakening.mjs';
+import { GAIN_NAMES, PYTHON as SCAN_PYTHON, baseFindings, checkRunners, protectedChanges, scanDiff, workingTreeFindings } from '../skills/setup/assets/claude/hooks/weakening.mjs';
 import { baseConfig, git, makeRepo, tempDir, write } from './helpers.mjs';
 
 const diff = (file, lines, start = 1) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -${start},0 +${start},${lines.length} @@\n${lines.join('\n')}\n`;
@@ -128,6 +128,11 @@ test('weakening: package.json that is not valid JSON or cannot be read, on eithe
     assert.equal(found.length, 1, found.join('\n'));
     assert.match(found[0], /alta configurazione dei test non verificabile/);
   }
+});
+
+// -I keeps the repo and the PYTHON* variables out, -S also sitecustomize and .pth files of the site folders.
+test('weakening: Python runs isolated and without the site module', () => {
+  assert.ok(SCAN_PYTHON.includes('-I') && SCAN_PYTHON.includes('-S'), SCAN_PYTHON.join(' '));
 });
 
 // pyproject.toml needs tomllib, Python 3.11 or later.
