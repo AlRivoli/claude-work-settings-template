@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { GAIN_NAMES, PYTHON as SCAN_PYTHON, baseFindings, checkRunners, protectedChanges, scanDiff, workingTreeFindings } from '../skills/setup/assets/claude/hooks/weakening.mjs';
+import { gitScanConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { baseConfig, git, makeRepo, tempDir, write } from './helpers.mjs';
 
 const diff = (file, lines, start = 1) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -${start},0 +${start},${lines.length} @@\n${lines.join('\n')}\n`;
@@ -323,6 +324,12 @@ for (const config of [['diff.dstPrefix', '.claude/hooks/'], ['diff.srcPrefix', '
     assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file}:${f.line}`), ['src/a.test.ts:2']);
   });
 }
+
+// core.fsmonitor names a program that tells git which files changed: one that always says "nothing" hides every edit.
+test('weakening: the scanners turn the fsmonitor off', () => {
+  const options = gitScanConfig('/repo');
+  assert.ok(options.some((o, i) => o === 'core.fsmonitor=false' && options[i - 1] === '-c'), options.join(' '));
+});
 
 // LOW-2: core.worktree in the repo config points git at another folder. A clean copy there would hide the real tree
 // from the scan while the check runs on it: the scanners pin the work tree to the root they are given.

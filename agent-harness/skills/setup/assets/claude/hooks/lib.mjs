@@ -553,8 +553,10 @@ export const DIFF_FLAGS = ['-U0', '--no-color', '--no-ext-diff', '--text', '--no
  * and the work tree pinned to `root`. core.worktree in the repo config could otherwise point git at a clean copy
  * while the check runs on the real tree. --work-tree leaves the git dir to discovery, which also finds the .git file
  * of a linked worktree. Absolute: git runs with `root` as its cwd, so a relative one would point inside itself.
+ * core.fsmonitor off: a configured fsmonitor program could tell git that nothing changed.
  */
-export const gitScanConfig = (root) => ['-c', 'core.quotepath=off', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', `--work-tree=${path.resolve(root)}`];
+export const gitScanConfig = (root) => ['-c', 'core.quotepath=off', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'core.fsmonitor=false',
+  `--work-tree=${path.resolve(root)}`];
 
 /**
  * The diff a scanner reads, and the files it could not read. `revArgs` are what follows `git diff`: "HEAD",
