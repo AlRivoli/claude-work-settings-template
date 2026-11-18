@@ -496,6 +496,20 @@ test('weakening: a deleted file that defines tests counts whatever its name; a s
   assert.deepEqual(reasons(deleted('src/parse.ts', source)), [], 'runtime assertions in source code');
 });
 
+// M-3: node --test files often import the assertion functions and call them bare, and tap calls them on t. Both
+// count as assertions, line by line like the others; test definitions (t.test, t.end) do not.
+test('weakening: bare calls of names imported from node:assert, and tap-style t.<method>(), are assertions', () => {
+  const bare = ["import { test } from 'node:test';", "import { strictEqual, deepStrictEqual as same } from 'node:assert/strict';", "test('a', () => {", '  strictEqual(f(1), 1);', '  same(g(), []);', '});'];
+  assert.deepEqual(reasons(deleted('tests/core.mjs', bare)), ['tests/core.mjs:1 alta asserzioni tolte (2)']);
+  const required = ["const { test } = require('node:test');", "const { ok, equal: eq } = require('assert');", "test('a', () => {", '  ok(f());', '  eq(g(), 1);', '});'];
+  assert.deepEqual(reasons(deleted('test/core.js', required)), ['test/core.js:1 alta asserzioni tolte (2)']);
+  const tap = ["const tap = require('tap');", "tap.test('a', (t) => {", '  t.equal(f(1), 1);', '  t.same(g(), []);', '  t.test("nested", (t) => { t.end(); });', '  t.end();', '});'];
+  assert.deepEqual(reasons(deleted('spec/core.js', tap)), ['spec/core.js:1 alta asserzioni tolte (2)'], 'a tap file outside the usual names');
+  const moved = ["import { strictEqual } from 'node:assert/strict';", '  strictEqual(f(1), 1);', '  strictEqual(f(2), 2);'];
+  assert.deepEqual(reasons(deleted('test/a.mjs', moved) + added('test/b.mjs', moved), ['node']), [], 'losses and gains in the same unit');
+  assert.deepEqual(reasons(deleted('src/util.mjs', ['export const ok = (x) => x;', 'ok(1);', 'equal(2);'])), [], 'not imported from assert: not an assertion');
+});
+
 test('weakening: assertions moved from a deleted non-test helper into a test file net zero', () => {
   const helper = ['export function checkSum(f) {', ...ASSERTS(3), '}'];
   assert.deepEqual(reasons(deleted('src/support/check-sum.mjs', helper) + diff('test/sum.test.mjs', ASSERTS(3).map((l) => `+${l}`), 4)), []);

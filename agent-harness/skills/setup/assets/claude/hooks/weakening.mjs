@@ -77,6 +77,26 @@ const CONFIG_KEY = { severity: 'alta', reason: SELECTION, re: new RegExp(`^\\s*[
 // package.json, where "ignore" is also the name of a common dependency. "pkg-ignore==1.0" is a requirement, not a key.
 const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: /^\s*["']?(?=[a-z_])[\w.-]*ignore[\w.-]*["']?\s*[:=](?!=)/i };
 const ASSERTION = /\bassert\w*\s*[.(]|\bassert\s|\bexpect\s*\(|\.should\b|\bpytest\.raises\b/;
+// The names a file imports from node:assert, assert or assert/strict ("{ strictEqual, deepEqual as same }",
+// "{ ok, equal: eq } = require(...)"): a bare call to one is an assertion.
+const ASSERT_IMPORT = /\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?assert(?:\/strict)?['"]|\{([^}]*)\}\s*=\s*require\(\s*['"](?:node:)?assert(?:\/strict)?['"]\s*\)/;
+// tap and node:test style: an assertion is a method of the test object t; t.test, t.end and the hooks are not.
+const TAP_ASSERTION = /(?<![\w.$])t\.(?!(?:test|skip|todo|only|end|plan|teardown|before|beforeEach|after|afterEach|comment|diagnostic|mock|runOnly|signal|name|fullName|context|timeout|setTimeout|autoend|bailout)\b)\w+\s*\(/;
+
+/** Whether a line asserts, counting the bare names the file imported from assert. One per line, on both sides alike. */
+function assertsOn(text, stats) {
+  const imported = text.match(ASSERT_IMPORT);
+  if (imported) {
+    for (const part of (imported[1] ?? imported[2]).split(',')) {
+      const name = part.split(/\bas\b|:/).pop().trim();
+      if (/^[\w$]+$/.test(name)) stats.assertNames.add(name);
+    }
+    stats.assertCall = new RegExp(`(?<![\\w.$])(?:${[...stats.assertNames].map((n) => n.replace(/\$/g, '\\$')).join('|')})\\s*\\(`);
+    return false;
+  }
+  // t.<method>( only where t is a test object for sure: a test file, or a deleted file judged by its test definitions.
+  return ASSERTION.test(text) || Boolean(stats.assertCall?.test(text)) || ((stats.lossName || stats.deleted) && TAP_ASSERTION.test(text));
+}
 // The loss side, broad: every runner's naming convention, jest and vitest (__tests__/, .test., .spec.), node --test
 // (test/**, *-test.*, *_test.*, test-*.*, test.js), pytest and unittest (test*.py, *_test.py).
 const TEST_FILE = /(?:^|\/)(?:__tests__|test)\/(?:[^/]+\/)*[^/]+\.[cm]?[jt]sx?$|[.\-_](?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test(?:-[^/]*)?\.[cm]?[jt]sx?$|(?:^|\/)test[^/]*\.py$|_test\.py$/i;
@@ -116,7 +136,7 @@ export function checkRunners(root = ROOT) {
 
 // A line that defines a test or a test case: what makes a deleted file a test file whatever its name. Not ".test(",
 // a regular expression method; not a word in a comment.
-const TEST_DEFINITION = /(?<![.\w])(?:describe|it|test|suite|context)(?:\s*\.\s*\w+)*\s*\(|\bdef\s+test\w*\s*\(|\bclass\s+\w+\s*\(\s*(?:unittest\.)?TestCase\s*\)|['"]node:test['"]/;
+const TEST_DEFINITION = /(?<![.\w])(?:describe|it|test|suite|context)(?:\s*\.\s*\w+)*\s*\(|\bdef\s+test\w*\s*\(|\bclass\s+\w+\s*\(\s*(?:unittest\.)?TestCase\s*\)|['"](?:node:test|tap)['"]/;
 // Coverage, test-runner and tool configuration, where a lower number or a narrower selection means a weaker gate.
 const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|coverage)[^/]*$|(?:^|\/)(?:\.coveragerc|pyproject\.toml|setup\.cfg|tox\.ini|\.?pytest\.ini|\.nycrc[^/]*|package\.json)$/i;
 const THRESHOLD = /\b((?:[\w-]*(?:threshold|fail[_-]under)[\w-]*)|branches|functions|lines|statements)["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i;
@@ -316,7 +336,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
       const kind = TEST_CONFIG.find((c) => c.re.test(file))?.kind;
       stats = skip ? null : {
         file, deleted: newName === null, lossName: TEST_FILE.test(file) || gainName(file, Object.keys(GAIN_NAMES)), gainName: gainName(file, runners), removedAsserts: 0, addedAsserts: 0, firstRemoved: 0, thresholds: new Map(),
-        configFile: THRESHOLD_FILE.test(file), kind,
+        configFile: THRESHOLD_FILE.test(file), kind, assertNames: new Set(), assertCall: null,
       };
       // A file with no "---" line is new (an untracked file has none either).
       if (kind && !skip) configs.push({ file, kind, root: kind === 'json' ? 'jest' : 'tool.pytest', line: 1, before: oldName !== null, after: newName !== null, hunks: 0 });
@@ -341,7 +361,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
         const [severity, reason] = key.split('\0');
         findings.push({ file, line, severity, reason });
       }
-      if (ASSERTION.test(text)) stats.addedAsserts += 1;
+      if (assertsOn(text, stats)) stats.addedAsserts += 1;
       const t = stats.configFile && text.match(THRESHOLD);
       if (t && stats.thresholds.has(t[1].toLowerCase()) && Number(t[2]) < stats.thresholds.get(t[1].toLowerCase())) {
         findings.push({ file, line, severity: 'alta', reason: `soglia "${t[1]}" abbassata` });
@@ -349,14 +369,17 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
       line += 1;
     } else if (raw.startsWith('-')) {
       const text = raw.slice(1);
-      if (ASSERTION.test(text)) {
+      if (assertsOn(text, stats)) {
         stats.removedAsserts += 1;
         stats.firstRemoved ||= Math.max(line, 1);
       }
       if (stats.deleted && !stats.definesTests) stats.definesTests = TEST_DEFINITION.test(text);
       const t = stats.configFile && text.match(THRESHOLD);
       if (t) stats.thresholds.set(t[1].toLowerCase(), Number(t[2]));
-    } else if (raw.startsWith(' ')) line += 1;
+    } else if (raw.startsWith(' ')) {
+      assertsOn(raw.slice(1), stats); // an import in the context still names the assertion functions
+      line += 1;
+    }
   }
   flush();
   if (lost > gained) findings.push({ ...lostAt, severity: 'alta', reason: `asserzioni tolte (${lost - gained})` });
