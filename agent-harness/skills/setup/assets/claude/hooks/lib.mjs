@@ -338,8 +338,16 @@ export const isEnvSecret = (base) => base.startsWith('.env') && !ENV_READABLE.ha
 /** Secret names a search glob is tested against: if a wildcard reaches one, the search can read it. */
 export const ENV_PROBES = ['.env', '.env.bak', '.env.x', '.env.local', '.env.x.local', '.env.production', '.env.development', '.envrc'];
 
-/** Private keys and keystores, denied to Read and Edit by setup (S7) and kept out of a Grep by GREP_SECRET_EXCLUDES. */
-export const KEY_NAMES = ['*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'];
+/**
+ * Private keys and keystores, and their backups ("server.key.old", "id_rsa.bak"): denied to Read and Edit by setup
+ * (S7), to Read and Grep paths by the read guard, and kept out of a Grep glob by GREP_SECRET_EXCLUDES. "id_rsa.*" also
+ * covers the public "id_rsa.pub": kept out with the rest rather than told apart from a backup.
+ */
+export const KEY_NAMES = ['*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', '*.pem.*', '*.key.*', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519',
+  'id_rsa.*', 'id_dsa.*', 'id_ecdsa.*', 'id_ed25519.*'];
+
+/** True when a canonical basename is a private key or a key backup (KEY_NAMES). */
+export const isKeyFile = (base) => KEY_NAMES.some((glob) => globMatch(glob, base));
 
 /**
  * Negated ripgrep globs that keep every name isEnvSecret() flags, and every KEY_NAMES file, out of a Grep, whatever

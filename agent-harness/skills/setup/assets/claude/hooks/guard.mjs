@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  ConfigError, GREP_SECRET_EXCLUDES, ENV_PROBES, GIT_REASON, ROOT, WRITE_TOOLS, canonical, expandBraces, globMatch, hookDeadline, inGitFolder, isEnvSecret, isInside, loadConfig, protectionReason, readHookInput, resolveTarget, sanitize, sessionCwd,
+  ConfigError, GREP_SECRET_EXCLUDES, ENV_PROBES, GIT_REASON, ROOT, WRITE_TOOLS, canonical, expandBraces, globMatch, hookDeadline, inGitFolder, isEnvSecret, isInside, isKeyFile, loadConfig, protectionReason, readHookInput, resolveTarget, sanitize, sessionCwd,
 } from './lib.mjs';
 
 // Taken at start: Node startup and the config load count against the hook timeout too.
@@ -22,6 +22,7 @@ function deny(message) {
 
 const shown = (p) => JSON.stringify(sanitize(String(p)).slice(0, 200));
 const ENV_DENIED = 'I file .env sono fuori dal perimetro dell\'agente. I nomi delle variabili sono documentati in .env.example; se quel file manca, chiedilo all\'umano.';
+const KEY_DENIED = 'Le chiavi private, i keystore e le loro copie sono fuori dal perimetro dell\'agente. Se ti serve sapere che cosa contengono, chiedilo all\'umano.';
 
 /**
  * A glob pattern from Grep or Glob that names a secret .env file (".env*", "**\/.env.local", "{.env.bak,x}").
@@ -93,7 +94,9 @@ function checkRead(tool, input, cwd) {
     if (typeof p !== 'string') deny(`${tool}: percorso non valido, lettura negata per prudenza.`);
     const target = targetOf(p, cwd);
     if (target.problem) deny(`${tool} negato su ${shown(p)}: ${target.problem}.`);
-    if (target.basenames.some(isEnvSecret)) deny(`${tool} negato su ${shown(p)}. ${ENV_DENIED}`);
+    // Every component, not only the last: "sub/.env/creds" is a secret too, and a Grep on "sub/.env" reads all of it.
+    if (target.absolutes.some((a) => canonical(a).split('/').some(isEnvSecret))) deny(`${tool} negato su ${shown(p)}. ${ENV_DENIED}`);
+    if (target.basenames.some(isKeyFile)) deny(`${tool} negato su ${shown(p)}. ${KEY_DENIED}`);
   }
   const pattern = tool === 'Glob' ? input.pattern : input.glob;
   if (pattern !== undefined && pattern !== null) {

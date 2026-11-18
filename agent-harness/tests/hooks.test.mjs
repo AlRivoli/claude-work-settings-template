@@ -192,6 +192,19 @@ test('read guard: every .env variant is denied, the three documentation files ar
   }
 });
 
+// L-1: a private key, or anything under a folder named like a secret .env, is out of reach to Read and Grep too.
+test('read guard: Read and Grep are denied on a private key, a key backup or a path through a .env folder', (t) => {
+  const repo = makeRepo(t, { config: null });
+  const paths = ['server.key', 'secrets/prod.pem', 'id_rsa', './SERVER.KEY', 'sub2/.env/creds', 'keys/id_ed25519', 'cert.P12', 'server.key.old', 'secrets/prod.pem.bak', 'id_rsa.bak', 'id_ed25519.orig', '.env.local/x.txt'];
+  for (const p of paths) {
+    assert.ok(denied(runHook(repo, 'guard.mjs', { tool_name: 'Read', tool_input: { file_path: p } })), `Read ${p} allowed`);
+    assert.ok(denied(runHook(repo, 'guard.mjs', { tool_name: 'Grep', tool_input: { pattern: 'KEY', path: p } })), `Grep ${p} allowed`);
+  }
+  for (const p of ['src/keys.ts', 'docs/pem-format.md', 'apps/web/.env.example', 'src/environment/x.ts', 'id_rsa_helper.ts']) {
+    assert.ok(silent(runHook(repo, 'guard.mjs', { tool_name: 'Read', tool_input: { file_path: p } })), `Read ${p} denied`);
+  }
+});
+
 test('read guard: Grep and Glob are denied on a .env path or a pattern that names one', (t) => {
   const repo = makeRepo(t);
   const deniedInputs = [
@@ -527,16 +540,16 @@ test('read guard: the Grep negations keep out every secret name and every name o
   for (const name of [...denyListed, ...denyListed.map((n) => n.toUpperCase()), '.env.bak', '.Env.prod', '.envrc', '.env-x', '.env.', '.env.e', '.env.exampl', '.env.examplex', '.env.example.bak', '.env.Sample2', '.env.templat', 'Server.Key']) {
     assert.ok(excluded(name), `${name} is not excluded`);
   }
-  for (const name of ['.env.example', '.ENV.Example', '.env.sample', '.env.template', 'a.ts', 'env.ts', 'x.env', 'id_rsa.pub', 'pem.ts', 'monkey.ts', 'keys.json']) assert.ok(!excluded(name), `${name} is excluded`);
+  for (const name of ['.env.example', '.ENV.Example', '.env.sample', '.env.template', 'a.ts', 'env.ts', 'x.env', 'pem.ts', 'monkey.ts', 'keys.json', 'id_rsa_helper.ts']) assert.ok(!excluded(name), `${name} is excluded`);
 });
 
 test('read guard: with the rewritten glob, ripgrep returns no hidden, gitignored .env or key file', (t) => {
   if (spawnSync('rg', ['--version'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }).status !== 0) return t.skip('rg not on PATH');
   const dir = tempDir(t);
   git(dir, 'init', '-q');
-  const secrets = ['.env', '.env.bak', '.Env.prod', '.env.keys', '.envrc', '.env.example.bak', 'sub/.env.old', 'server.key', 'certs/a.PEM', 'sub/id_rsa'];
+  const secrets = ['.env', '.env.bak', '.Env.prod', '.env.keys', '.envrc', '.env.example.bak', 'sub/.env.old', 'server.key', 'certs/a.PEM', 'sub/id_rsa', 'server.key.old', 'sub/id_rsa.bak'];
   for (const name of [...secrets, '.env.example', '.env.sample', 'a.ts', 'b.old']) write(dir, name, 'HARNESS_PROBE\n');
-  write(dir, '.gitignore', '.env*\n*.old\n*.key\n*.PEM\nid_rsa\n');
+  write(dir, '.gitignore', '.env*\n*.old\n*.key\n*.PEM\nid_rsa\n*.bak\n');
   for (const glob of ['*', '*.old', '*.bak *.prod', '*.ts,*', '{*.ts,*}', '**/*', '*.key', '*.PEM', 'id_*']) {
     const pieces = `${glob} ${GREP_SECRET_EXCLUDES.join(' ')}`.split(/\s+/).filter(Boolean).flatMap((p) => (p.includes('{') ? [p] : p.split(',').filter(Boolean)));
     const r = spawnSync('rg', ['-l', ...pieces.flatMap((p) => ['--glob', p]), 'HARNESS_PROBE', '.'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
