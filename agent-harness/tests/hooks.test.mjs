@@ -501,12 +501,21 @@ test('stop: an ignored settings.local.json blocks only when it switches the hook
     assert.ok(silent(stop(repo)), JSON.stringify(ordinary));
   }
   for (const [value, shown] of [[{ disableAllHooks: true }, 'disableAllHooks'], [{ env: { NODE_OPTIONS: '--require ./x.js' } }, 'env.NODE_OPTIONS'],
-    [{ env: { HARNESS_NO_STOP_CHECK: '1' } }, 'env.HARNESS_NO_STOP_CHECK'], [{ env: { PATH: '/tmp/fake' } }, 'env.PATH'], [{ env: { GIT_DIR: '/tmp/x' } }, 'env.GIT_DIR']]) {
+    [{ env: { HARNESS_NO_STOP_CHECK: '1' } }, 'env.HARNESS_NO_STOP_CHECK'], [{ env: { PATH: '/tmp/fake' } }, 'env.PATH'], [{ env: { GIT_DIR: '/tmp/x' } }, 'env.GIT_DIR'],
+    [{ env: { PYTEST_ADDOPTS: '--co' } }, 'env.PYTEST_ADDOPTS'], [{ env: { PYTEST_PLUGINS: 'evil' } }, 'env.PYTEST_PLUGINS'], [{ env: { PYTHONCASEOK: '1' } }, 'env.PYTHONCASEOK'],
+    [{ env: { MYPYPATH: 'stubs' } }, 'env.MYPYPATH'], [{ env: { COVERAGE_RCFILE: 'other' } }, 'env.COVERAGE_RCFILE']]) {
     local(value);
     const r = stop(repo);
     assert.equal(r.status, 2, JSON.stringify(value));
     assert.match(r.stderr, new RegExp(`settings\\.local\\.json[\\s\\S]*${shown.replace('.', '\\.')}`));
     assert.ok(!r.stderr.includes('/tmp/fake') && !r.stderr.includes('--require'), 'values are not echoed');
+  }
+  // A file the hook cannot read cannot be judged: it blocks instead of passing.
+  for (const [text, why] of [['{ "disableAllHooks": true, ', /non è JSON valido/], [`{"permissions":{"allow":[${'"Bash(x)",'.repeat(120_000)}"Bash(y)"]}}`, /oltre 1 MiB/]]) {
+    write(repo, '.claude/settings.local.json', text);
+    const r = stop(repo);
+    assert.equal(r.status, 2, why.source);
+    assert.match(r.stderr, why);
   }
 });
 

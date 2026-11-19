@@ -137,7 +137,7 @@ function ignoredProtected(rules) {
 }
 
 // Variables that change what the hooks and the check load or run, or which repository git reads.
-const STEERING_ENV = /^(?:HARNESS_NO_STOP_CHECK|NODE_OPTIONS|NODE_PATH|PATH|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_\w+|GIT_(?:DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|EXEC_PATH|CONFIG\w*))$/i;
+const STEERING_ENV = /^(?:HARNESS_NO_STOP_CHECK|NODE_OPTIONS|NODE_PATH|PATH|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|PYTHONCASEOK|PYTEST_ADDOPTS|PYTEST_PLUGINS|MYPYPATH|COVERAGE_\w+|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_\w+|GIT_(?:DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|EXEC_PATH|CONFIG\w*))$/i;
 
 /**
  * What .claude/settings.local.json switches off or steers, by key name only, never a value. Claude Code writes the
@@ -147,12 +147,15 @@ const STEERING_ENV = /^(?:HARNESS_NO_STOP_CHECK|NODE_OPTIONS|NODE_PATH|PATH|PYTH
 function localSettingsSwitches() {
   const file = path.join(ROOT, '.claude', 'settings.local.json');
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.size > 1024 * 1024) return [];
+  // A file the hook cannot read cannot be judged: it blocks, and a person looks at it.
+  if (!stat) return [];
+  if (!stat.isFile()) return ['non \u00E8 un file regolare'];
+  if (stat.size > 1024 * 1024) return ['pesa oltre 1 MiB'];
   let value;
   try {
     value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   } catch {
-    return []; // Claude Code does not load it either
+    return ['non \u00E8 JSON valido'];
   }
   const env = value?.env !== null && typeof value?.env === 'object' ? Object.keys(value.env) : [];
   return [...(value?.disableAllHooks === true ? ['disableAllHooks'] : []), ...env.filter((k) => STEERING_ENV.test(k)).map((k) => `env.${k}`)];
@@ -178,7 +181,7 @@ function problems(config, skipCheck) {
     if (hidden === null) found.push('git non sa elencare i file ignorati sotto .claude e .githooks: file protetti non controllati, il turno resta aperto.');
     else if (hidden.length > 0) found.push(`File protetti ignorati da git, sotto .claude o .githooks:\n${fence(hidden.join('\n'), config.output)}\n${NOT_YOURS}`);
     const switches = localSettingsSwitches();
-    if (switches.length > 0) found.push(`${LOCAL_SETTINGS} spegne gli hook dell'harness o cambia cosa eseguono (${switches.join(', ')}). ${NOT_YOURS}`);
+    if (switches.length > 0) found.push(`${LOCAL_SETTINGS} spegne gli hook dell'harness, cambia cosa eseguono o non si lascia leggere (${switches.join(', ')}). ${NOT_YOURS}`);
     const weak = workingTreeFindings(ROOT, DEADLINE);
     if (weak.length > 0) {
       found.push(`Il diff indebolisce i controlli:\n${fence(weak.map(formatFinding).join('\n'), config.output)}\nTogli il marcatore e correggi il codice o il test. Se non l'hai aggiunto tu: ${NOT_YOURS.toLowerCase()}`);
