@@ -36,6 +36,8 @@ const fail = (n, text) => findings[n].push({ level: 'FAIL', text });
 const warn = (n, text) => findings[n].push({ level: 'WARN', text });
 // Repo data in a message: one line, no control characters, short.
 const q = (v, max = 80) => JSON.stringify(sanitize(String(v)).replace(/\n/g, ' ').slice(0, max));
+// A CODEOWNERS owner: @user, @org/team or an e-mail.
+const isOwner = (o) => /^@\S|^[^@\s]+@[^@\s]+$/.test(o);
 const listed = (items, max = 5) => items.slice(0, max).join(', ') + (items.length > max ? ` e altri ${items.length - max}` : '');
 
 // ---------------------------------------------------------------------------------------------------- helpers
@@ -356,8 +358,18 @@ function checkCi(root, config) {
     if (!rel) fail(9, `manca CODEOWNERS (${ownersPlaces[platform].join(', ')}): senza, nessuno approva i cambi ai file protetti. /agent-harness:setup 9, poi metti un owner vero`);
     else if (rules.some((l) => /@OWNER\b/.test(l))) fail(9, `${rel} ha ancora il segnaposto @OWNER: sostituiscilo con una persona o un team`);
     // A rule is a pattern followed by owners (@user, @org/team or an e-mail): a pattern alone names nobody.
-    else if (!rules.some((l) => l.trim().split(/\s+/).slice(1).some((o) => /^@\S|^[^@\s]+@[^@\s]+$/.test(o)))) {
+    else if (!rules.some((l) => l.trim().split(/\s+/).slice(1).some(isOwner))) {
       fail(9, `${rel} non assegna nessun owner: ogni regola vuole una persona o un team dopo il percorso`);
+    } else {
+      // The last matching rule wins: a later rule without owners takes the owner away from what it matches, protected
+      // files included. Every rule names one, or sits in a GitLab section ("[Name] @team") that gives it its owners.
+      let sectionOwned = false;
+      const unowned = rules.map((l) => l.trim()).filter((l) => {
+        const section = l.match(/^\^?\[[^\]]*\](?:\[\d+\])?(.*)$/);
+        if (section) sectionOwned = section[1].trim().split(/\s+/).some(isOwner);
+        return l !== '' && !section && !sectionOwned && !l.split(/\s+/).slice(1).some(isOwner);
+      });
+      if (unowned.length > 0) fail(9, `${rel} ha regole senza owner, che tolgono l'owner ai file che corrispondono: ${listed(unowned.map((l) => q(l, 60)))}. Metti una persona o un team dopo ogni percorso`);
     }
   }
 

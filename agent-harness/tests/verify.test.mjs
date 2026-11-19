@@ -252,6 +252,17 @@ describe('verify', { concurrency: 4, timeout: 600_000 }, () => {
       commitAll(empty);
       assert.match((await expectOnly(empty, 'S9')).stdout, /\.github\/CODEOWNERS non assegna nessun owner/, JSON.stringify(text));
     }
+
+    // L-4: the last matching rule wins, so a later rule without owners takes the owner away from protected files.
+    const dropped = copy();
+    edit(dropped, '.github/CODEOWNERS', (t) => `${t}/.claude/\n`);
+    commitAll(dropped);
+    assert.match((await expectOnly(dropped, 'S9')).stdout, /\.github\/CODEOWNERS ha regole senza owner.*"\/\.claude\/"/);
+    // GitLab: a section with default owners gives them to the rules under it.
+    const section = copy();
+    edit(section, '.github/CODEOWNERS', (t) => `${t}[Docs] @demo-org/writers\n/docs/\n`);
+    commitAll(section);
+    assert.equal(layers((await verify(section)).stdout).S9, 'PASS');
   });
 
   it('FAIL: .env readable', async () => {
