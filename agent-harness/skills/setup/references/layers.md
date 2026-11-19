@@ -61,3 +61,7 @@ Ogni strato chiude un modo preciso in cui l'agente sbaglia. `apply-layer.mjs <N>
   - Il comando preapprova solo `weakening.mjs` e `git rev-parse`, mai `git diff`: il diff sotto esame potrebbe chiedere `git diff --output=<file>`, che scrive dove vuole. Il diff per il revisore lo stampa `weakening.mjs --print-diff <base>`.
   - Ogni riga aggiunta a un `.gitignore`, `.ignore` o `.rgignore` è un indebolimento medio: ruff e prettier saltano quello che nominano. Fa eccezione una regola che può prendere solo segreti (`.env`, `.env*`, `config/.env.local`, `*.pem`, `id_rsa` e gli altri nomi di chiave): tenere un segreto fuori da git non nasconde codice. Una negazione (`!`), una regola su cartella (`x/`) o un glob più largo (`*env*`) resta un rilievo. Vale anche per un file di ignore nuovo che ignora sé stesso in una cartella con file tracciati. `.git/info/exclude` non è nel diff: lì il limite resta.
 - **S11.** La procedura è `/agent-harness:learn`.
+
+## Modello di minaccia
+
+Gli strati fermano l'agente distratto, o quello che cerca la scorciatoia per far passare il check. Un agente deciso a ingannarli passa: il codice dei test gira con il check e può falsificare ogni segnale locale (report JUnit, output del runner, file sul disco, hook riscritti da Bash). Le barriere vere sono la CI su un checkout pulito, `CODEOWNERS` con la revisione obbligatoria dei code owner e la revisione di una persona. I limiti noti, dal `core.fsmonitor` di git ai rossi falsi accettati, sono elencati nel [README](../../../README.md#limiti-noti).

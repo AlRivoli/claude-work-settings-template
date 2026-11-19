@@ -34,6 +34,30 @@ Gli strati e i loro file sono in [skills/setup/references/layers.md](skills/setu
 - Un file di test cancellato o rinominato perde tutte le sue asserzioni, e nessuna asserzione aggiunta altrove le compensa: da un diff non si può sapere con certezza quali file un runner raccoglie (cartelle senza `__init__.py`, `testpaths`, `norecursedirs`, `include`, `roots`). È di test un file con il nome di test di qualsiasi runner (jest, vitest, `node --test`, pytest, unittest), oppure un file che definisce test (`test(`, `def test_`, `TestCase`), qualunque nome abbia. Un file che resta perde la differenza tra le asserzioni tolte e quelle aggiunte in quel file. Costo: un refactoring che sposta o rinomina test (anche `a.test.ts` → `b.test.ts`) dà un risultato «asserzioni tolte» e lo approva una persona, come una cancellazione voluta. In CI è l'exit 1 del gate `--base`: serve un'approvazione.
 - Gli scanner non leggono un file il cui diff supera 16 MiB, né un file nuovo non tracciato oltre 1 MiB. Non lo saltano in silenzio: diventa un risultato con il nome del file, che tiene aperto lo Stop e ferma il commit finché una persona non lo guarda.
 
+## Modello di minaccia
+
+L'harness ferma un agente distratto, o uno che prende la scorciatoia per far passare il check: un test saltato, una soglia abbassata, un file protetto cambiato, un test che chiude il runner con successo, un modulo che ombreggia lo strumento. Non ferma un agente deciso a ingannarlo. Il codice dei test è codice arbitrario e gira insieme al check, quindi può falsificare ogni segnale locale: il report JUnit, la riga «Ran N tests», i file sul disco, gli hook stessi se usa Bash.
+
+Le barriere vere sono fuori dalla macchina dell'agente:
+- la CI che lancia il check e il gate sugli indebolimenti su un checkout pulito;
+- `CODEOWNERS` con la revisione dei code owner obbligatoria e il ramo principale protetto;
+- la revisione di una persona.
+
+### Limiti noti
+
+- `git config core.fsmonitor` o `core.excludesFile`, scritti da Bash, cambiano cosa git mostra agli scanner. Un fsmonitor è anche codice che gira a ogni comando git.
+- `git update-index --skip-worktree` o `--assume-unchanged` nasconde allo Stop le modifiche a un file tracciato.
+- Su Windows, tra il controllo e l'apertura di `stop-rosso.log` resta una finestra in cui il file può diventare un link (TOCTOU). Può sfruttarla solo lo stesso utente.
+- Le variabili d'ambiente di `settings.local.json` che bloccano lo Stop sono una lista fissa: una variabile nuova che cambia cosa eseguono gli strumenti non è nella lista.
+- Rossi falsi accettati: un pacchetto del progetto con il nome di un modulo della libreria standard (`test/`, `types.py`), un pacchetto del progetto installato senza `direct_url.json` (alcune installazioni poetry o conda), i pacchetti namespace, una cartella ignorata da git con più di 50.000 voci, una chiave `exclude` di packaging (setuptools) presa per una regola del check.
+- I passi di test Node (vitest, jest, `node --test`) contano solo l'exit code: non hanno ancora la prova che i test siano girati.
+- Dalla prima review di sicurezza:
+  - gli hook lasciano passare se Node manca o se Claude Code li chiude per timeout;
+  - la CI generata installa con `pip install` senza `--require-hashes`, oppure con `npm install` quando manca il lockfile;
+  - Dependabot non ha un periodo di attesa;
+  - l'hook di lettura nega da solo solo le varianti di `.env`, mentre le chiavi private le coprono le regole `deny` e le esclusioni di Grep;
+  - i dinieghi del guard non lasciano un log durevole.
+
 ## Test
 
 ```bash
