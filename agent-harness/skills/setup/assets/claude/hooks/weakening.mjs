@@ -74,25 +74,47 @@ const CONFIG_KEY = { severity: 'alta', reason: SELECTION, re: new RegExp(`^\\s*[
 // package.json, where "ignore" is also the name of a common dependency. "pkg-ignore==1.0" is a requirement, not a key.
 const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: /^\s*["']?(?=[a-z_])[\w.-]*ignore[\w.-]*["']?\s*[:=](?!=)/i };
 const ASSERTION = /\bassert\w*\s*[.(]|\bassert\s|\bexpect\s*\(|\.should\b|\bpytest\.raises\b/;
-// The names a file imports from node:assert, assert or assert/strict ("{ strictEqual, deepEqual as same }",
-// "{ ok, equal: eq } = require(...)"): a bare call to one is an assertion.
-const ASSERT_IMPORT = /\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?assert(?:\/strict)?['"]|\{([^}]*)\}\s*=\s*require\(\s*['"](?:node:)?assert(?:\/strict)?['"]\s*\)/;
+// What a JS file brings in from node:assert, assert or assert/strict, read over a whole text so an import broken over
+// several lines counts. Bare names ("{ strictEqual, deepEqual as same }", "{ ok, equal: eq } = require(...)"): a call
+// to one asserts. Namespaces ("import * as a", "import a from", "const a = require(...)"): a(...) and a.x(...) assert.
+const FROM_ASSERT = String.raw`\s*['"](?:node:)?assert(?:\/strict)?['"]`;
+const NAMED_IMPORT = new RegExp(String.raw`\bimport\s+(?:([\w$]+)\s*,\s*)?\{([^}]*)\}\s*from${FROM_ASSERT}`, 'g');
+const NAMED_REQUIRE = new RegExp(String.raw`\{([^}]*)\}\s*=\s*require\(${FROM_ASSERT}\s*\)`, 'g');
+const SPACE_IMPORT = new RegExp(String.raw`\bimport\s+(?:\*\s*as\s+([\w$]+)|([\w$]+))\s*(?:,\s*\{[^}]*\})?\s*from${FROM_ASSERT}`, 'g');
+const SPACE_REQUIRE = new RegExp(String.raw`\b(?:const|let|var)\s+([\w$]+)\s*=\s*require\(${FROM_ASSERT}\s*\)`, 'g');
+// A line that imports from assert is not an assertion, or adding one would offset a removed check.
+const IMPORTS_ASSERT = new RegExp(String.raw`(?:\bfrom|\brequire\()${FROM_ASSERT}`);
+const JS_FILE = /\.[cm]?[jt]sx?$/i;
 // tap and node:test style: an assertion is a method of the test object t; t.test, t.end and the hooks are not.
 const TAP_ASSERTION = /(?<![\w.$])t\.(?!(?:test|skip|todo|only|end|plan|teardown|before|beforeEach|after|afterEach|comment|diagnostic|mock|runOnly|signal|name|fullName|context|timeout|setTimeout|autoend|bailout)\b)\w+\s*\(/;
 
-/** Whether a line asserts, counting the bare names the file imported from assert. One per line, on both sides alike. */
-function assertsOn(text, stats) {
-  const imported = text.match(ASSERT_IMPORT);
-  if (imported) {
-    for (const part of (imported[1] ?? imported[2]).split(',')) {
+/** A regular expression for the calls that assert through what `text` imports from assert, or null. O(text length). */
+function assertCalls(text) {
+  const names = new Set();
+  const spaces = new Set();
+  const named = (list) => {
+    for (const part of list.split(',')) {
       const name = part.split(/\bas\b|:/).pop().trim();
-      if (/^[\w$]+$/.test(name)) stats.assertNames.add(name);
+      if (/^[\w$]+$/.test(name)) names.add(name);
     }
-    stats.assertCall = new RegExp(`(?<![\\w.$])(?:${[...stats.assertNames].map((n) => n.replace(/\$/g, '\\$')).join('|')})\\s*\\(`);
-    return false;
+  };
+  for (const m of text.matchAll(NAMED_IMPORT)) {
+    if (m[1]) spaces.add(m[1]);
+    named(m[2]);
   }
+  for (const m of text.matchAll(NAMED_REQUIRE)) named(m[1]);
+  for (const m of text.matchAll(SPACE_IMPORT)) spaces.add(m[1] ?? m[2]);
+  for (const m of text.matchAll(SPACE_REQUIRE)) spaces.add(m[1]);
+  const alt = (set) => [...set].map((n) => n.replace(/\$/g, '\\$')).join('|');
+  const parts = [names.size > 0 && `(?<![\\w.$])(?:${alt(names)})\\s*\\(`, spaces.size > 0 && `(?<![\\w.$])(?:${alt(spaces)})\\s*(?:\\.\\s*[\\w$]+\\s*)?\\(`].filter(Boolean);
+  return parts.length > 0 ? new RegExp(parts.join('|')) : null;
+}
+
+/** Whether a line asserts. One per line, the same rule on both sides of a file. */
+function asserts(text, calls, tapFile) {
+  if (IMPORTS_ASSERT.test(text)) return false;
   // t.<method>( only where t is a test object for sure: a test file, or a deleted file judged by its test definitions.
-  return ASSERTION.test(text) || Boolean(stats.assertCall?.test(text)) || ((stats.lossName || stats.deleted) && TAP_ASSERTION.test(text));
+  return ASSERTION.test(text) || Boolean(calls?.test(text)) || (tapFile && TAP_ASSERTION.test(text));
 }
 // Test file names, broad: every runner's naming convention, jest and vitest (__tests__/, .test., .spec., test.js,
 // spec.js), node --test (test/**, *-test.*, *_test.*, test-*.*, test.js), pytest and unittest (test*.py, *_test.py).
@@ -264,9 +286,17 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
   let oldName = null;
   const configs = [];
   const flush = () => {
+    if (!stats) return;
+    // Counted once the whole file is seen: what it imports from assert comes from both sides of the file (readImage),
+    // since -U0 leaves the import out of the hunk, plus the lines of the diff.
+    const images = readImage && JS_FILE.test(stats.file) ? [stats.before && readImage(stats.file, 'before'), !stats.deleted && readImage(stats.file, 'after')] : [];
+    const calls = assertCalls([...images.filter((t) => typeof t === 'string'), ...stats.removed.map(([, t]) => t), ...stats.added, ...stats.context].join('\n'));
+    const tapFile = stats.lossName || stats.deleted;
+    const removed = stats.removed.filter(([, t]) => asserts(t, calls, tapFile));
+    const added = stats.added.filter((t) => asserts(t, calls, tapFile)).length;
     // A deleted test file loses all its assertions; any other file its net loss. Nothing elsewhere offsets either.
-    const lost = !stats ? 0 : stats.deleted ? (stats.lossName || stats.definesTests ? stats.removedAsserts : 0) : stats.removedAsserts - stats.addedAsserts;
-    if (lost > 0) findings.push({ file: stats.file, line: stats.firstRemoved, severity: 'alta', reason: `asserzioni tolte (${lost})` });
+    const lost = stats.deleted ? (stats.lossName || stats.definesTests ? removed.length : 0) : removed.length - added;
+    if (lost > 0) findings.push({ file: stats.file, line: Math.max(removed[0][0], 1), severity: 'alta', reason: `asserzioni tolte (${lost})` });
     stats = null;
   };
   for (const raw of diff.split('\n')) {
@@ -290,8 +320,8 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
       skip = exclude.some((g) => globMatch(g, canonical(file)));
       const kind = TEST_CONFIG.find((c) => c.re.test(file))?.kind;
       stats = skip ? null : {
-        file, deleted: newName === null, lossName: TEST_FILE.test(file), removedAsserts: 0, addedAsserts: 0, firstRemoved: 0, thresholds: new Map(),
-        configFile: THRESHOLD_FILE.test(file), kind, assertNames: new Set(), assertCall: null,
+        file, deleted: newName === null, before: oldName !== null, lossName: TEST_FILE.test(file), removed: [], added: [], context: [], thresholds: new Map(),
+        configFile: THRESHOLD_FILE.test(file), kind,
       };
       // A file with no "---" line is new (an untracked file has none either).
       if (kind && !skip) configs.push({ file, kind, root: kind === 'json' ? 'jest' : 'tool.pytest', line: 1, before: oldName !== null, after: newName !== null, hunks: 0 });
@@ -317,7 +347,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
         const [severity, reason] = key.split('\0');
         findings.push({ file, line, severity, reason });
       }
-      if (assertsOn(text, stats)) stats.addedAsserts += 1;
+      stats.added.push(text);
       const t = stats.configFile && text.match(THRESHOLD);
       if (t && stats.thresholds.has(t[1].toLowerCase()) && Number(t[2]) < stats.thresholds.get(t[1].toLowerCase())) {
         findings.push({ file, line, severity: 'alta', reason: `soglia "${t[1]}" abbassata` });
@@ -325,15 +355,12 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
       line += 1;
     } else if (raw.startsWith('-')) {
       const text = raw.slice(1);
-      if (assertsOn(text, stats)) {
-        stats.removedAsserts += 1;
-        stats.firstRemoved ||= Math.max(line, 1);
-      }
+      stats.removed.push([line, text]);
       if (stats.deleted && !stats.definesTests) stats.definesTests = TEST_DEFINITION.test(text);
       const t = stats.configFile && text.match(THRESHOLD);
       if (t) stats.thresholds.set(t[1].toLowerCase(), Number(t[2]));
     } else if (raw.startsWith(' ')) {
-      assertsOn(raw.slice(1), stats); // an import in the context still names the assertion functions
+      stats.context.push(raw.slice(1));
       line += 1;
     }
   }

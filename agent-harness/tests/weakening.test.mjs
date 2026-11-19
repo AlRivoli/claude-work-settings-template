@@ -551,6 +551,33 @@ test('weakening: bare calls of names imported from node:assert, and tap-style t.
   assert.deepEqual(reasons(deleted('src/util.mjs', ['export const ok = (x) => x;', 'ok(1);', 'equal(2);'])), [], 'not imported from assert: not an assertion');
 });
 
+// Round 6, M-3: diffs are -U0, so in a modified file the import is not in the hunk. The assertion names come from the
+// whole file on both sides (readImage), with imports split over several lines and namespace imports too.
+const BARE_TEST = (calls) => `import { test } from 'node:test';\nimport {\n  strictEqual,\n  deepStrictEqual,\n} from 'node:assert/strict';\n\ntest('a', () => {\n${calls}  strictEqual(1, 1);\n});\n`;
+test('weakening: bare assertion calls removed from a modified test file are found, the import far from the hunk (m3e)', (t) => {
+  const repo = makeRepo(t, { files: { 'test/core.test.mjs': BARE_TEST('  strictEqual(2 + 2, 4);\n  deepStrictEqual([1], [1]);\n  strictEqual(typeof 1, "number");\n') } });
+  git(repo, 'branch', '-f', 'base-branch');
+  write(repo, 'test/core.test.mjs', BARE_TEST(''));
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line} ${f.reason}`), ['test/core.test.mjs:7 asserzioni tolte (3)']);
+  git(repo, 'commit', '-q', '-am', 'drop three asserts');
+  assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file}:${f.line} ${f.reason}`), ['test/core.test.mjs:7 asserzioni tolte (3)']);
+});
+
+test('weakening: multi-line, namespace, default and require imports of assert all name assertions; the import line is not one', () => {
+  const removed = (lines) => diff('test/core.test.mjs', lines.map((l) => `-${l}`), 9);
+  const scan = (d, before) => scanDiff(d, { readImage: (file, side) => (side === 'before' ? before : before.replace(/^.*\(.*$/gm, '')) }).map((f) => f.reason);
+  const ml = "import {\n  deepStrictEqual,\n  strictEqual as same,\n  throws,\n} from 'node:assert/strict';\n";
+  assert.deepEqual(scan(removed(['  same(f(1), 1);', '  deepStrictEqual(g(), []);', '  throws(() => h());']), `${ml}same(f(1), 1);\n`), ['asserzioni tolte (3)'], 'multi-line import');
+  for (const [imp, call] of [["import * as a from 'node:assert';", 'a.equal(f(1), 1);'], ["const a = require('node:assert');", 'a.equal(f(1), 1);'], ["import a from 'assert';", 'a(f(1));'], ["const { ok: yes } = require('assert/strict');", 'yes(f(1));']]) {
+    assert.deepEqual(scan(removed([call]), `${imp}\n${call}\n`), ['asserzioni tolte (1)'], imp);
+  }
+  // Without readImage the lines of the diff are the text: a deleted file's own multi-line import still counts.
+  const deletedMl = ["import { test } from 'node:test';", 'import {', '  deepStrictEqual,', '  strictEqual,', "} from 'node:assert/strict';", "test('a', () => {", '  strictEqual(f(1), 1);', '  deepStrictEqual(g(), []);', '});'];
+  assert.deepEqual(reasons(deleted('test/core.test.mjs', deletedMl)), ['test/core.test.mjs:1 alta asserzioni tolte (2)']);
+  const spoof = diff('test/a.test.mjs', ['-  assert.ok(f());', "+import assert from 'node:assert';"], 3);
+  assert.deepEqual(reasons(spoof), ['test/a.test.mjs:3 alta asserzioni tolte (1)'], 'an added import line does not offset a removed assertion');
+});
+
 test('weakening: assertions moved from a deleted non-test helper into a test file net zero', () => {
   const helper = ['export function checkSum(f) {', ...ASSERTS(3), '}'];
   assert.deepEqual(reasons(deleted('src/support/check-sum.mjs', helper) + diff('test/sum.test.mjs', ASSERTS(3).map((l) => `+${l}`), 4)), []);
