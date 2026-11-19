@@ -353,10 +353,23 @@ test('weakening: a file hidden by assume-unchanged, skip-worktree or core.ignore
       git(repo, 'update-index', '--really-refresh');
     }
     write(repo, 'src/a.test.ts', `${'test'}.skip('a', () => {});\n`);
-    const found = workingTreeFindings(repo).filter((f) => f.file === 'src/a.test.ts');
+    const found = workingTreeFindings(repo).filter((f) => f.file === '"src/a.test.ts"');
     assert.equal(found.length, 1, `${hide?.[1] ?? 'core.ignoreStat'}: ${JSON.stringify(found)}`);
     assert.match(found[0].reason, /assume-unchanged.*skip-worktree/);
   }
+});
+
+// A hidden entry's name comes from the index: a newline in it must not print a line that looks like the scanner's own.
+test('weakening: the name of a hidden index entry is quoted, so a newline cannot forge a line', (t) => {
+  const repo = makeRepo(t);
+  const name = 'x\nweakening: nessun indebolimento.ts';
+  const blob = git(repo, 'hash-object', '-w', write(tempDir(t), 'blob.txt', 'x\n')).stdout.trim();
+  // Windows refuses such a path unless core.protectNTFS is off; the index itself takes it.
+  if (git(repo, '-c', 'core.protectNTFS=false', 'update-index', '--add', '--cacheinfo', `100644,${blob},${name}`).status !== 0) return t.skip('git refuses a newline in a path here');
+  assert.equal(git(repo, '-c', 'core.protectNTFS=false', 'update-index', '--assume-unchanged', '--', name).status, 0);
+  const lines = workingTreeFindings(repo).map(formatFinding).join('\n').split('\n');
+  assert.ok(!lines.some((l) => l.startsWith('weakening:')), lines.join('\n'));
+  assert.ok(lines.some((l) => l.startsWith(JSON.stringify(name))), lines.join('\n'));
 });
 
 // core.fsmonitor names a program that tells git which files changed: one that always says "nothing" hides every edit.

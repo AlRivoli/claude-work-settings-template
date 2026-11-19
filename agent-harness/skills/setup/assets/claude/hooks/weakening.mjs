@@ -415,7 +415,8 @@ function hiddenFromDiff(root, deadline) {
   const r = git(root, ['ls-files', '-v', '-z'], deadline);
   if (r.status !== 0) throw new Error('git ls-files failed');
   return r.output.split('\0').filter((entry) => /^(?:[a-z]|S) /.test(entry))
-    .map((entry) => ({ file: entry.slice(2), line: 1, severity: 'alta', reason: HIDDEN }));
+    // Quoted: the name comes from the index, and a newline in it would print a line that looks like the scanner's own.
+    .map((entry) => ({ file: JSON.stringify(entry.slice(2)), line: 1, severity: 'alta', reason: HIDDEN }));
 }
 
 /** Findings in the working tree and the untracked files against HEAD. Throws when git cannot answer by `deadline`. */
