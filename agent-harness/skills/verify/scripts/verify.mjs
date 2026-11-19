@@ -45,7 +45,7 @@ const listed = (items, max = 5) => items.slice(0, max).join(', ') + (items.lengt
 function git(cwd, args, config = []) {
   const program = resolveProgram('git', cwd);
   if (!program) throw new Fatal('git non è nel PATH.');
-  const r = spawnSync(program.command, [...config.flatMap((c) => ['-c', c]), ...args], {
+  const r = spawnSync(program.command, [...['core.useReplaceRefs=false', ...config].flatMap((c) => ['-c', c]), ...args], {
     cwd, encoding: 'utf8', shell: false, timeout: 120_000, windowsHide: true, maxBuffer: 256 * 1024 * 1024,
     // Never waits on a person: stdin closed, no credential prompt.
     stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1' }, // replace refs could show other objects

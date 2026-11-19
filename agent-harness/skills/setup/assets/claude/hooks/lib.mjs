@@ -542,7 +542,11 @@ export function runProgram(argv, { root = ROOT, allowed, timeoutMs = 120_000, in
   if (!(timeoutMs > 0)) return { status: null, output: `${name}: tempo scaduto`, missing: false, timedOut: true };
   const program = resolveProgram(name, root, { systemOnly });
   if (!program) return { status: null, output: `${name}: non trovato nelle cartelle del repo né nel PATH`, missing: true, timedOut: false };
-  const r = spawnSync(program.command, [...program.prefix, ...args], {
+  // "git replace" makes git read another object wherever the replaced one is named: a committed blob replaced by
+  // the weakened one empties "git diff HEAD". Every git the harness starts reads the real objects: the variable, and
+  // the option on the command line, which the repo config (core.useReplaceRefs) cannot override.
+  const gitReal = name === 'git' ? ['-c', 'core.useReplaceRefs=false'] : [];
+  const r = spawnSync(program.command, [...program.prefix, ...gitReal, ...args], {
     cwd: root,
     shell: false,
     encoding: 'utf8',
@@ -551,8 +555,6 @@ export function runProgram(argv, { root = ROOT, allowed, timeoutMs = 120_000, in
     windowsHide: true,
     stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], // a tool that waits for input must not hang a hook or the check
     input,
-    // "git replace" makes git read another object wherever the replaced one is named: a committed blob replaced by
-    // the weakened one empties "git diff HEAD". Every git the harness starts reads the real objects.
     env: name === 'git' ? { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' } : process.env,
   });
   if (r.error) {

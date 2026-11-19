@@ -572,6 +572,8 @@ test('weakening: git replace hides no change from the scan, and a replace ref is
   const weak = git(repo, 'hash-object', '-w', 'src/a.test.ts').stdout.trim();
   assert.equal(git(repo, 'replace', old, weak).status, 0);
   assert.equal(git(repo, 'diff', 'HEAD', '--', 'src/a.test.ts').stdout, '', 'the replace hides the change from a plain git diff');
+  // The repo config cannot turn the replace refs back on.
+  assert.equal(git(repo, 'config', 'core.useReplaceRefs', 'true').status, 0);
   const found = workingTreeFindings(repo).map((f) => `${f.file} ${f.reason}`);
   assert.ok(found.includes('src/a.test.ts test saltato, isolato o lasciato da fare'), found.join('\n'));
   assert.ok(found.some((f) => /^"refs\/replace\/[0-9a-f]+" .*git replace/.test(f)), found.join('\n'));
