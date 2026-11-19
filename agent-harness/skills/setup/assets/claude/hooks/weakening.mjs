@@ -78,7 +78,8 @@ function someChain(text, bases, accepts) {
 const MAX_CHAIN_LINE = 4096;
 const SKIP_BASES = /\b(?:describe|it|test|suite|context|bench)/g;
 const SKIP_MEMBERS = new Set(['skip', 'only', 'todo', 'fails', 'skipIf', 'runIf']);
-const SKIP_CHAIN_HINT = /\b(?:describe|it|test|suite|context|bench)\s*\./;
+// A chain that could skip a test needs a base and a modifier that counts: both linear, and "user@test.com" alone is none.
+const skipChainHint = (text) => /\b(?:describe|it|test|suite|context|bench)\s*\./.test(text) && /\.\s*(?:skip|only|todo|fails|skipIf|runIf)\b/.test(text);
 const OTHER_SKIPS = /\b(?:xit|xdescribe|xtest|xcontext|fit|fdescribe|ftest)\s*\(|[{,]\s*(?:skip|only|todo)\s*:\s*(?:true|['"`])|\bt\.(?:skip|todo)\s*\(|\bpytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b|\.skipTest\s*\(/;
 const TIMED_OUT = { severity: 'alta', reason: 'tempo scaduto durante la scansione: il resto del diff non è stato letto, va guardato da una persona' };
 const TOO_LONG = { severity: 'alta', reason: `riga troppo lunga per la scansione (oltre ${MAX_CHAIN_LINE / 1024} KiB): può nascondere un test saltato, va guardata da una persona` };
@@ -501,7 +502,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
         const [severity, reason] = key.split('\0');
         findings.push({ file, line, severity, reason });
       }
-      if (text.length > MAX_CHAIN_LINE && SKIP_CHAIN_HINT.test(text)) findings.push({ file, line, ...TOO_LONG });
+      if (text.length > MAX_CHAIN_LINE && skipChainHint(text)) findings.push({ file, line, ...TOO_LONG });
       if ((stats.testCode && EXIT_CALL.test(text)) || (PY_FILE.test(file) && PYTEST_EXIT.test(text))) findings.push({ file, line, severity: 'alta', reason: EXIT_REASON });
       if (stats.ignoreFile && text.trim() !== '' && !text.startsWith('#') && !ignoresOnlySecrets(text)) findings.push({ file, line, severity: 'media', reason: IGNORE_REASON });
       stats.added.push(text);

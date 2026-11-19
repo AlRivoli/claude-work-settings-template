@@ -1084,6 +1084,7 @@ test('weakening: a line too long to scan is a finding when it could hide a skipp
   const tooLong = 'alta riga troppo lunga per la scansione (oltre 4 KiB): può nascondere un test saltato, va guardata da una persona';
   assert.deepEqual(reasons(diff('src/a.test.ts', [`+${'x'.repeat(5000)}; ${'it'}.only('a', () => {});`])), [`src/a.test.ts:1 ${tooLong}`]);
   assert.deepEqual(reasons(diff('dist/app.min.js', [`+${'a=1;'.repeat(2000)}`])), [], 'a long line with nothing to hide');
+  assert.deepEqual(reasons(diff('fixtures/users.json', [`+[${'{"mail":"user@test.com"},'.repeat(300)}{}]`])), [], 'a chain base with no modifier that counts');
   assert.deepEqual(reasons(diff('src/a.test.ts', [`+${'x'.repeat(4000)}`, `+${'it'}.only('a', () => {});`])).map((r) => r.split(' ')[0]), ['src/a.test.ts:2'], 'short lines are still read');
   // The modifier chain keeps its meaning: any modifier before the one that counts, spaces around the dots, whole words.
   for (const line of [`${'it'}.concurrent.skip('a')`, `${'describe'} . sequential . only('a')`, `${'test'}.skipIf(x)('a')`, `${'bench'}.todo('a')`]) {
