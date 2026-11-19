@@ -14,7 +14,7 @@ Gli strati e i loro file sono in [skills/setup/references/layers.md](skills/setu
 ## Requisiti e limiti
 
 - Node 20 o successivo: gli hook e gli script sono Node senza dipendenze.
-- Python 3.11 o successivo (`py -3` su Windows, `python3` altrove) quando cambia un `pyproject.toml`: la configurazione di pytest si confronta con `tomllib`. Senza, il cambio è un risultato «non verificabile», non un passaggio. In CI: GitHub (`ubuntu-latest`) lo ha; nel job `weakening` di GitLab arriva dall'immagine fissata `node:22-bookworm`, tramite mercurial (verificato il 2026-11-18, fonti nel commento del job). Se un aggiornamento dell'immagine lo togliesse, il job fallisce chiuso.
+- Python 3.11 o successivo (`py -3` su Windows, `python3` altrove) quando cambia un `pyproject.toml`: la configurazione di pytest, ruff, mypy, pyright, coverage e vulture si confronta con `tomllib`. Senza, il cambio è un risultato «non verificabile», non un passaggio. In CI: GitHub (`ubuntu-latest`) lo ha; nel job `weakening` di GitLab arriva dall'immagine fissata `node:22-bookworm`, tramite mercurial (verificato il 2026-11-18, fonti nel commento del job). Se un aggiornamento dell'immagine lo togliesse, il job fallisce chiuso.
 - Solo repo fidati: gli hook lanciano gli strumenti del repo (linter, test).
 - Il plugin non installa nulla, non tocca `~/.claude` né la configurazione globale di git, non fa push.
 - Bash è fuori dalla portata degli hook di scrittura e di lettura (S4, S7). Contro un agente che usa Bash le uniche coperture vere sono l'hook globale delle regole, oppure la sandbox di Claude Code con `denyRead` e `denyWrite`, più `CODEOWNERS` con la revisione obbligatoria. Stop, pre-commit e CI notano molte modifiche, ma non bastano:
@@ -53,6 +53,11 @@ Oltre a quelli scritti sopra (`.gitignore` e PATH):
 - Le variabili d'ambiente di `settings.local.json` che bloccano lo Stop sono una lista fissa: una variabile nuova che cambia cosa eseguono gli strumenti non è nella lista.
 - Rossi falsi accettati: un pacchetto del progetto con il nome di un modulo della libreria standard (`test/`, `types.py`), un pacchetto del progetto installato senza `direct_url.json` (alcune installazioni poetry o conda), i pacchetti namespace, un passo `-m` che lancia un modulo del repo stesso, una cartella ignorata da git con più di 50.000 voci, una chiave `exclude` di packaging (setuptools) presa per una regola del check.
 - I passi di test Node (vitest, jest, `node --test`) contano solo l'exit code: non hanno ancora la prova che i test siano girati.
+- Lo Stop confronta dalla base della sessione, registrata al primo Stop accanto ai contatori; prima, dal merge-base con l'upstream. Senza upstream, i commit del primo turno fatti prima del primo Stop non si confrontano. Il file della base lo può riscrivere lo stesso utente e l'upstream lo può spostare l'agente: lì resta il gate `--base` della CI. I commit della persona durante la sessione, e con l'upstream quelli locali non inviati, contano come quelli dell'agente.
+- Una riga oltre 4 KiB che contiene una catena di test (`it.`, `test .`) è un rilievo «riga troppo lunga per la scansione» anche se non nasconde niente: un file minificato o un dato su una riga sola con quelle parole va guardato a mano.
+- `verify` vuole un owner su ogni regola di `CODEOWNERS`, ma non sa se è quello giusto: una regola successiva con un altro owner passa.
+- `py-shadow.py` riconosce solo i moduli che esistono (libreria standard o installati). Un modulo alla radice con il nome di un import opzionale di uno strumento (`try: import x`) il cui pacchetto non è installato non viene segnalato, e lo strumento lo importa ed esegue. Lo vede solo la revisione.
+- Fuori da `pyproject.toml` e `package.json`, la configurazione si legge riga per riga (`setup.cfg`, `tox.ini`, `ruff.toml`, `mypy.ini`, `.coveragerc`, `jest.config.*`): una voce aggiunta a un elenco su più righe lì non dà risultati.
 - Dalla prima review di sicurezza:
   - gli hook lasciano passare se Node manca o se Claude Code li chiude per timeout;
   - la CI generata installa con `pip install` senza `--require-hashes`, oppure con `npm install` quando manca il lockfile;
