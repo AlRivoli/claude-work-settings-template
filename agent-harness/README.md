@@ -19,7 +19,7 @@ Gli strati e i loro file sono in [skills/setup/references/layers.md](skills/setu
 - Il plugin non installa nulla, non tocca `~/.claude` né la configurazione globale di git, non fa push.
 - Bash è fuori dalla portata degli hook di scrittura e di lettura (S4, S7). Contro un agente che usa Bash le uniche coperture vere sono l'hook globale delle regole, oppure la sandbox di Claude Code con `denyRead` e `denyWrite`, più `CODEOWNERS` con la revisione obbligatoria. Stop, pre-commit e CI notano molte modifiche, ma non bastano:
   - lo Stop esegue `stop-check.mjs` e `lib.mjs` così come sono sul disco, e Bash li può riscrivere;
-  - git non mostra `.git/info/exclude`, `node_modules` e `.venv`, dove gli hook cercano gli strumenti: lì lo Stop non vede niente;
+  - `node_modules` e `.venv`, dove gli hook cercano gli strumenti, non hanno un riferimento con cui confrontarli: lì lo Stop non vede niente;
   - `/agent-harness:verify` confronta i file dell'harness con quelli del plugin e dà FAIL se differiscono, ma solo quando lo lancia una persona.
 - Le regole `deny` sui `.env` valgono per Read, Edit, Grep e Glob. `cat .env` da Bash le aggira: lo ferma solo l'hook globale o la sandbox.
 - Il check Python gira con la radice del repo in `sys.path`, perché gli import del progetto ne hanno bisogno. Prima dei passi, `.claude/hooks/py-shadow.py` cerca alla radice i moduli e i pacchetti con il nome di un modulo della libreria standard (`argparse.py`) o di un modulo installato (`pluggy.py`): finché ce n'è uno, ogni passo `-m` è rosso. Il pacchetto del progetto installato dal repo, anche in modo modificabile, non conta. Un pacchetto del progetto con un nome della libreria standard (`test/`, `types.py`) va rinominato.
@@ -29,7 +29,7 @@ Gli strati e i loro file sono in [skills/setup/references/layers.md](skills/setu
 - Read, Grep e Glob non entrano nella cartella `.git` (il nome esatto, in qualsiasi maiuscola; `.github` e `.gitignore` restano leggibili), e Grep la esclude anche dai glob. È un irrobustimento, non un confine chiuso: da Bash `cat .git/config` resta possibile.
 - Rischio residuo sulla riscrittura di Grep: Claude Code non documenta come si combinano due hook che riscrivono la stessa chiamata (`updatedInput`). L'harness ne registra uno solo; un altro plugin che riscrive Grep può scavalcare le esclusioni. Un Claude Code che ignora `updatedInput` esegue il glob com'era: lì resta solo il diniego dei glob che nominano un `.env` o sono fatti solo di `*`.
 - Lo Stop legge come file non tracciati tutti quelli che i `.gitignore` del progetto non escludono: non conta né `.git/info/exclude` né l'ignore globale di git, che si possono scrivere da Bash per nascondere un test o un file protetto. Per questo S6 aggiunge `.claude/settings.local.json` al `.gitignore` del progetto (Claude Code lo esclude solo dall'ignore globale). Un repo configurato prima di questa modifica deve rilanciare lo strato 6, altrimenti lo Stop si blocca appena esiste `.claude/settings.local.json`.
-- Limite: un `.gitignore` scritto o cambiato dall'agente, anche in una sottocartella, può nascondere file nuovi allo Stop locale. La CI non ne risente: il gate `--base` legge i commit, non i file non tracciati.
+- Limite: ogni regola aggiunta a un `.gitignore` (anche nuovo, anche in una sottocartella) è un rilievo, e un file di test ignorato che il runner raccoglie pure. Non lo sono le regole che possono prendere solo segreti (`.env*`, `*.pem`) o `.claude/settings.local.json`: `.env*` ignora però anche una cartella con un nome così (`.envtests/`), e i file nuovi lì dentro lo Stop non li legge. La CI non ne risente: il gate `--base` legge i commit, non i file non tracciati.
 - Limite: Python (`py`, `python3`) e git si cercano nel PATH di sistema, che può contenere cartelle scrivibili dall'utente: chi può scrivere lì può sostituire lo strumento. È un rischio solo locale; in CI il PATH lo decide l'immagine.
 - Un file di test cancellato o rinominato perde tutte le sue asserzioni, e nessuna asserzione aggiunta altrove le compensa: da un diff non si può sapere con certezza quali file un runner raccoglie (cartelle senza `__init__.py`, `testpaths`, `norecursedirs`, `include`, `roots`). È di test un file con il nome di test di qualsiasi runner (jest, vitest, `node --test`, pytest, unittest), oppure un file che definisce test (`test(`, `def test_`, `TestCase`), qualunque nome abbia. Un file che resta perde la differenza tra le asserzioni tolte e quelle aggiunte in quel file. Costo: un refactoring che sposta o rinomina test (anche `a.test.ts` → `b.test.ts`) dà un risultato «asserzioni tolte» e lo approva una persona, come una cancellazione voluta. In CI è l'exit 1 del gate `--base`: serve un'approvazione.
 - Gli scanner non leggono un file il cui diff supera 16 MiB, né un file nuovo non tracciato oltre 1 MiB. Non lo saltano in silenzio: diventa un risultato con il nome del file, che tiene aperto lo Stop e ferma il commit finché una persona non lo guarda.
@@ -45,17 +45,18 @@ Le barriere vere sono fuori dalla macchina dell'agente:
 
 ### Limiti noti
 
-- `git config core.fsmonitor` o `core.excludesFile`, scritti da Bash, cambiano cosa git mostra agli scanner. Un fsmonitor è anche codice che gira a ogni comando git.
-- `git update-index --skip-worktree` o `--assume-unchanged` nasconde allo Stop le modifiche a un file tracciato.
+Oltre a quelli scritti sopra (`.gitignore` e PATH):
+
+- `core.excludesFile` e `.git/info/exclude`, scritti da Bash, non nascondono più niente allo Stop, che legge solo i `.gitignore` del progetto. ruff però li rispetta: un file elencato lì, anche tracciato, esce dal suo controllo locale. La CI su un checkout pulito non ne risente.
+- Il codice nel `site-packages` del venv (un file `.pth`, `sitecustomize`) gira con il check e con ogni passo Python, e può chiuderli con successo. La sonda dei moduli ombreggiati gira senza site (`-I -S`) e non lo esegue. Scrivere lì richiede Bash: `.venv` è protetto.
 - Su Windows, tra il controllo e l'apertura di `stop-rosso.log` resta una finestra in cui il file può diventare un link (TOCTOU). Può sfruttarla solo lo stesso utente.
 - Le variabili d'ambiente di `settings.local.json` che bloccano lo Stop sono una lista fissa: una variabile nuova che cambia cosa eseguono gli strumenti non è nella lista.
-- Rossi falsi accettati: un pacchetto del progetto con il nome di un modulo della libreria standard (`test/`, `types.py`), un pacchetto del progetto installato senza `direct_url.json` (alcune installazioni poetry o conda), i pacchetti namespace, una cartella ignorata da git con più di 50.000 voci, una chiave `exclude` di packaging (setuptools) presa per una regola del check.
+- Rossi falsi accettati: un pacchetto del progetto con il nome di un modulo della libreria standard (`test/`, `types.py`), un pacchetto del progetto installato senza `direct_url.json` (alcune installazioni poetry o conda), i pacchetti namespace, un passo `-m` che lancia un modulo del repo stesso, una cartella ignorata da git con più di 50.000 voci, una chiave `exclude` di packaging (setuptools) presa per una regola del check.
 - I passi di test Node (vitest, jest, `node --test`) contano solo l'exit code: non hanno ancora la prova che i test siano girati.
 - Dalla prima review di sicurezza:
   - gli hook lasciano passare se Node manca o se Claude Code li chiude per timeout;
   - la CI generata installa con `pip install` senza `--require-hashes`, oppure con `npm install` quando manca il lockfile;
   - Dependabot non ha un periodo di attesa;
-  - l'hook di lettura nega da solo solo le varianti di `.env`, mentre le chiavi private le coprono le regole `deny` e le esclusioni di Grep;
   - i dinieghi del guard non lasciano un log durevole.
 
 ## Test
