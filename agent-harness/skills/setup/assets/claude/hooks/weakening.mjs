@@ -106,16 +106,19 @@ const IGNORE_REASON = 'file nascosto a git e agli strumenti che leggono i file d
 const KEY_EXTENSIONS = KEY_NAMES.filter((g) => g.startsWith('*.')).map((g) => g.slice(1));
 
 /**
- * True for an ignore rule that can match only secrets: a .env file or a private key. It keeps them out of git and
- * hides no code, and reporting it would push the agent to un-ignore a secret. Judged on the last path segment,
- * which every match ends with: a literal secret name, a wildcard after a literal ".env" prefix (".env*"), or a
- * literal key extension after the wildcards ("*.pem"). ponytail: a folder named like a secret (".envtests/") is
- * ignored by the same rule; moving tests there shows up as tests deleted. A negation, a folder rule ("x/"), a last segment of "*" or
- * "**", an escape, or a wildcard anywhere else is reported: it can show or hide more than secrets.
+ * True for an ignore rule that can match only secrets (a .env file or a private key), or Claude Code's local
+ * settings. It keeps them out of git and hides no code, and reporting it would push the agent to un-ignore a secret.
+ * Judged on the last path segment, which every match ends with: a literal secret name, a wildcard after a literal
+ * ".env" prefix (".env*"), or a literal key extension after the wildcards ("*.pem"). ponytail: a folder named like a
+ * secret (".envtests/") is ignored by the same rule; moving tests there shows up as tests deleted. A negation, a
+ * folder rule ("x/"), a last segment of "*" or "**", an escape, or a wildcard anywhere else is reported: it can show
+ * or hide more than secrets.
  */
 function ignoresOnlySecrets(rule) {
   const pattern = rule.trimEnd(); // git drops unescaped trailing spaces; a /\s+$/ is quadratic on a long line
   if (pattern.startsWith('!') || pattern.endsWith('/') || pattern.includes('\\')) return false;
+  // Claude Code's local settings, the line setup S6 writes: the Stop judges that file by its content instead.
+  if (/^(?:\/|\*\*\/)?\.claude\/settings\.local\.json$/.test(pattern)) return true;
   const last = pattern.split('/').pop();
   if (last.length > 255) return false; // longer than any file name, and canonical() is not meant for long text
   const name = last.toLowerCase();

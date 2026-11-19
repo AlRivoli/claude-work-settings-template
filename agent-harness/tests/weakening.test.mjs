@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { PYTHON as SCAN_PYTHON, baseFindings, formatFinding, protectedChanges, scanDiff, workingTreeFindings } from '../skills/setup/assets/claude/hooks/weakening.mjs';
 import { gitScanConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
-import { baseConfig, git, makeRepo, tempDir, write } from './helpers.mjs';
+import { APPLY_LAYER, ASSETS, baseConfig, git, makeRepo, tempDir, write } from './helpers.mjs';
 
 const diff = (file, lines, start = 1) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -${start},0 +${start},${lines.length} @@\n${lines.join('\n')}\n`;
 const reasons = (d) => scanDiff(d).map((f) => `${f.file}:${f.line} ${f.severity} ${f.reason}`);
@@ -739,7 +739,23 @@ test('weakening: an ignore rule that can only match secrets (.env files, private
   }
 });
 
-test('weakening: a negation, a mixed or wider pattern, or a folder rule is still found even when it names a secret', () => {
+// Setup S6 writes this very line into the project .gitignore: the gate must not fail the setup's own pull request.
+// The file it hides is judged by its content at the Stop.
+test('weakening: the .gitignore line for Claude Code\'s local settings is not a finding, from setup S6 or by hand', (t) => {
+  for (const rule of ['.claude/settings.local.json', '/.claude/settings.local.json', '**/.claude/settings.local.json']) {
+    assert.deepEqual(reasons(diff('.gitignore', [`+${rule}`])), [], rule);
+  }
+  for (const rule of ['.claude/', '.claude/*.json', '!.claude/settings.local.json']) assert.equal(reasons(diff('.gitignore', [`+${rule}`])).length, 1, rule);
+  const repo = makeRepo(t);
+  git(repo, 'branch', '-f', 'base-branch');
+  const r = spawnSync(process.execPath, [APPLY_LAYER, '6', '--repo', repo], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(fs.readFileSync(path.join(repo, '.gitignore'), 'utf8'), /^\.claude\/settings\.local\.json$/m);
+  git(repo, 'commit', '-q', '-m', 'S6');
+  assert.deepEqual(baseFindings('base-branch', repo).filter((f) => /gitignore/.test(f.file)), []);
+});
+
+test('weakening: a negation, a mixed or wider pattern, or a folder rule is still found even when it names a secret', (t) => {
   const stillFound = ['!.env.example', '!*.pem', '!.env', '*env*', '*.env', '.env*/', '.env/', '.env/*', '.env/**', '*.pem/', '*', '**', 'tests/',
     '.env.example', 'env', '.env\\*', 'id_rsa.d/', 'keys/*', 'src/*.py', '.en?', '[.]env'];
   for (const rule of stillFound) assert.equal(reasons(diff('.gitignore', [`+${rule}`])).length, 1, JSON.stringify(rule));
