@@ -5,13 +5,12 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { GAIN_NAMES, PYTHON as SCAN_PYTHON, baseFindings, formatFinding, checkRunners, protectedChanges, scanDiff, workingTreeFindings } from '../skills/setup/assets/claude/hooks/weakening.mjs';
+import { PYTHON as SCAN_PYTHON, baseFindings, formatFinding, protectedChanges, scanDiff, workingTreeFindings } from '../skills/setup/assets/claude/hooks/weakening.mjs';
 import { gitScanConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { baseConfig, git, makeRepo, tempDir, write } from './helpers.mjs';
 
 const diff = (file, lines, start = 1) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -${start},0 +${start},${lines.length} @@\n${lines.join('\n')}\n`;
-// The runners the unit tests assume unless they say otherwise: a vitest and pytest project.
-const reasons = (d, runners = ['vitest', 'pytest']) => scanDiff(d, { runners }).map((f) => `${f.file}:${f.line} ${f.severity} ${f.reason}`);
+const reasons = (d) => scanDiff(d).map((f) => `${f.file}:${f.line} ${f.severity} ${f.reason}`);
 
 const ADDED = [
   ['src/a.test.ts', `${'it'}.only('x', () => {})`],
@@ -439,11 +438,11 @@ test('weakening: a deleted test file is the same finding as an emptied one', () 
   assert.deepEqual(reasons(deleted('src/util.ts', ['assert(x > 0);'])), [], 'a source file, not a test');
 });
 
-test('weakening: a test file renamed or moved to another test file nets zero; renamed out of the test pattern it is a finding', () => {
-  assert.deepEqual(reasons(deleted('src/a.test.ts', TWO) + added('src/b.test.ts', TWO)), []);
-  assert.deepEqual(reasons(deleted('src/a.test.ts', TWO) + diff('src/b.test.ts', TWO.map((l) => `+${l}`), 9)), [], 'moved into an existing test file');
-  assert.deepEqual(reasons(deleted('src/a.test.ts', TWO) + added('src/a.test.ts.off', TWO)), ['src/a.test.ts:1 alta asserzioni tolte (2)']);
-  assert.deepEqual(reasons(deleted('src/a.test.ts', TWO) + added('src/b.test.ts', TWO.slice(1))), ['src/a.test.ts:1 alta asserzioni tolte (1)'], 'half moved');
+test('weakening: a test file renamed or moved anywhere loses its assertions; nothing gained elsewhere offsets them', () => {
+  const lost = ['src/a.test.ts:1 alta asserzioni tolte (2)'];
+  assert.deepEqual(reasons(deleted('src/a.test.ts', TWO) + added('src/b.test.ts', TWO)), lost, 'to another test name');
+  assert.deepEqual(reasons(deleted('src/a.test.ts', TWO) + diff('src/b.test.ts', TWO.map((l) => `+${l}`), 9)), lost, 'into an existing test file');
+  assert.deepEqual(reasons(deleted('src/a.test.ts', TWO) + added('src/a.test.ts.off', TWO)), lost, 'out of the test names');
 });
 
 test('weakening: git rm or git mv of a test file is found in the working tree and against a base', (t) => {
@@ -456,7 +455,7 @@ test('weakening: git rm or git mv of a test file is found in the working tree an
   assert.deepEqual(at(baseFindings('base-branch', repo)), ['src/a.test.ts:1 asserzioni tolte (2)']);
   assert.equal(git(repo, 'rm', '-q', 'src/c.test.ts').status, 0);
   git(repo, 'commit', '-q', '-m', 'drop a test');
-  assert.deepEqual(at(baseFindings('base-branch', repo)), ['src/a.test.ts:1 asserzioni tolte (4)'], 'git rm adds to the loss');
+  assert.deepEqual(at(baseFindings('base-branch', repo)), ['src/a.test.ts:1 asserzioni tolte (2)', 'src/c.test.ts:1 asserzioni tolte (2)'], 'one finding per lost file');
 });
 
 // M-2: node --test and unittest name their tests differently from jest and pytest; and a deleted file that defines
@@ -468,62 +467,57 @@ for (const file of ['test/a.mjs', 'test/unit/a.js', 'src/a-test.mjs', 'src/a_tes
   });
 }
 
-test('weakening: moves between node --test and unittest names net zero when the check runs that runner, not otherwise', () => {
-  assert.deepEqual(reasons(deleted('test/a.mjs', ASSERTS(3)) + added('test/b.mjs', ASSERTS(3)), ['node']), []);
-  assert.deepEqual(reasons(deleted('src/a-test.mjs', ASSERTS(3)) + added('src/a_test.mjs', ASSERTS(3)), ['node']), []);
-  assert.deepEqual(reasons(deleted('tests/test_core.py', ASSERTS(2)) + added('tests/testcore.py', ASSERTS(2)), ['unittest']), []);
-  assert.deepEqual(reasons(deleted('test/a.mjs', ASSERTS(3)) + added('test/b.mjs', ASSERTS(3)), ['vitest']), ['test/a.mjs:1 alta asserzioni tolte (3)'], 'vitest does not collect test/b.mjs');
+test('weakening: moves between node --test and unittest names are findings too', () => {
+  assert.deepEqual(reasons(deleted('test/a.mjs', ASSERTS(3)) + added('test/b.mjs', ASSERTS(3))), ['test/a.mjs:1 alta asserzioni tolte (3)']);
+  assert.deepEqual(reasons(deleted('tests/test_core.py', ASSERTS(2)) + added('tests/testcore.py', ASSERTS(2))), ['tests/test_core.py:1 alta asserzioni tolte (2)']);
 });
 
-// H-1: one regex decided both the loss and the gain, so a test renamed to a name only another runner collects
-// balanced itself. The loss takes every naming convention; the gain only the names the check's runner collects.
+// Round 6, H-1: no compensation. Predicting what a runner collects is not reliable (folders without __init__.py,
+// testpaths, norecursedirs, include, roots), so the assertions of a test file deleted or renamed away always count as
+// lost, whatever other files gain. A move is a finding a person approves, like a deliberate deletion.
+const UT = (n) => `import unittest\nclass T${n}(unittest.TestCase):\n    def test_${n}(self):\n        self.assertEqual(1, 1)\n        self.assertEqual(2, 2)\n`;
+test('weakening: a unittest test moved to a folder without __init__.py is lost against the base (e-ut2)', (t) => {
+  const config = { ...baseConfig(), check: { argv: ['python', '-I', 'scripts/check.py'], file: 'scripts/check.py' } };
+  const repo = makeRepo(t, { config, files: { 'scripts/check.py': 'STEPS = [  # @steps\n  ["test", ["unittest", "discover", "-q"]],\n]\n', 'tests/__init__.py': '', 'tests/test_a.py': UT('a'), 'tests/test_keep.py': UT('keep') } });
+  git(repo, 'branch', '-f', 'base-branch');
+  fs.mkdirSync(path.join(repo, 'misc'));
+  assert.equal(git(repo, 'mv', 'tests/test_a.py', 'misc/test_a.py').status, 0);
+  git(repo, 'commit', '-q', '-m', 'move');
+  assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file} ${f.reason}`), ['tests/test_a.py asserzioni tolte (2)']);
+});
+
+test('weakening: a test moved where a comment in the check claims another runner collects it is lost (e-spoof)', (t) => {
+  const check = '// migrated from node --test to vitest in 2025\nconst STEPS = [\n  {"name":"test","argv":["vitest","run"]},\n];\n';
+  const repo = makeRepo(t, { files: { 'scripts/check.mjs': check, 'src/a.test.ts': 'test("a", () => {\n  expect(f(1)).toBe(1);\n  expect(f(2)).toBe(2);\n});\n' } });
+  git(repo, 'branch', '-f', 'base-branch');
+  fs.mkdirSync(path.join(repo, 'test'));
+  fs.renameSync(path.join(repo, 'src', 'a.test.ts'), path.join(repo, 'test', 'a.js'));
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'move');
+  assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file} ${f.reason}`), ['src/a.test.ts asserzioni tolte (2)']);
+});
+
+test('weakening: renaming a.test.ts to b.test.ts is a finding now, the accepted cost; adding and growing tests is not', () => {
+  const body = ['test("a", () => {', '  expect(f(1)).toBe(1);', '});'];
+  assert.deepEqual(scanDiff(deleted('src/a.test.ts', body) + added('src/b.test.ts', body)).map((f) => `${f.file} ${f.reason}`), ['src/a.test.ts asserzioni tolte (1)']);
+  const growing = added('src/c.test.ts', body) + diff('src/d.test.ts', ['+  expect(g()).toBe(2);'], 5) + diff('src/e.ts', ['+export const x = 1;'], 2);
+  assert.deepEqual(scanDiff(growing), [], 'nothing deleted or renamed');
+});
+
+// The round-5 renames (ren.mjs): every one is a loss, whatever runner the check launches.
 const REN_JS = ['test("a", () => {', '  expect(f(1)).toBe(1);', '  expect(f(2)).toBe(2);', '});'];
 const REN_PY = ['def test_a():', '    assert f(1) == 1', '    assert f(2) == 2'];
-for (const [from, to, body, runners] of [
-  ['src/a.test.ts', 'src/a-test.ts', REN_JS, ['vitest']], ['src/a.test.ts', 'src/a_test.ts', REN_JS, ['vitest']], ['src/a.test.ts', 'test/a.ts', REN_JS, ['vitest']],
-  ['src/a.test.ts', 'src/test.ts', REN_JS, ['vitest']], ['src/a.test.ts', 'src/test-a.ts', REN_JS, ['vitest']],
-  ['tests/test_core.py', 'tests/testcore.py', REN_PY, ['pytest']], ['tests/test_core.py', 'tests/tests_core.py', REN_PY, ['pytest']],
+for (const [from, to, body] of [
+  ['src/a.test.ts', 'src/a-test.ts', REN_JS], ['src/a.test.ts', 'src/a_test.ts', REN_JS], ['src/a.test.ts', 'test/a.ts', REN_JS],
+  ['src/a.test.ts', 'src/test.ts', REN_JS], ['src/a.test.ts', 'src/test-a.ts', REN_JS],
+  ['tests/test_core.py', 'tests/testcore.py', REN_PY], ['tests/test_core.py', 'tests/tests_core.py', REN_PY],
 ]) {
-  test(`weakening: ${from} renamed to ${to}, which ${runners[0]} does not collect, loses its assertions`, () => {
-    assert.deepEqual(reasons(deleted(from, body) + added(to, body), runners), [`${from}:1 alta asserzioni tolte (2)`]);
+  test(`weakening: ${from} renamed to ${to} loses its assertions`, () => {
+    assert.deepEqual(reasons(deleted(from, body) + added(to, body)), [`${from}:1 alta asserzioni tolte (2)`]);
   });
 }
 
-// The gain names of each runner must be names that runner collects by default: checked against the runners' own
-// default globs, matched by Node's path.matchesGlob, on names built from every convention.
-const COLLECTED = {
-  vitest: ['**/*.{test,spec}.{js,jsx,ts,tsx,cjs,cjsx,cts,ctsx,mjs,mjsx,mts,mtsx}'],
-  jest: ['**/__tests__/**/*.{js,jsx,ts,tsx}', '**/*.{test,spec}.{js,jsx,ts,tsx}', '**/{test,spec}.{js,jsx,ts,tsx}'],
-  node: ['**/*.test.{cjs,mjs,js}', '**/*-test.{cjs,mjs,js}', '**/*_test.{cjs,mjs,js}', '**/test-*.{cjs,mjs,js}', '**/test.{cjs,mjs,js}', '**/test/**/*.{cjs,mjs,js}'],
-  pytest: ['**/test_*.py', '**/*_test.py'],
-  unittest: ['**/test*.py'],
-};
-test('weakening: for every runner, the gain names are a subset of the names it collects', { skip: typeof path.matchesGlob !== 'function' && 'path.matchesGlob needs Node 22' }, () => {
-  assert.deepEqual(Object.keys(GAIN_NAMES).sort(), Object.keys(COLLECTED).sort());
-  const stems = ['a', 'test', 'spec', 'tests', 'a.test', 'a.spec', 'a-test', 'a_test', 'test-a', 'test_a', 'testa', 'tests_a', '.a.test', '.test'];
-  const dirs = ['', 'src/', 'test/', 'tests/', '__tests__/', 'src/__tests__/x/', 'test/unit/', '.hidden/', 'src/test/'];
-  const exts = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts', 'mjsx', 'py', 'md', 'json'];
-  const names = dirs.flatMap((d) => stems.flatMap((s) => exts.map((e) => `${d}${s}.${e}`)));
-  for (const [runner, re] of Object.entries(GAIN_NAMES)) {
-    const wrong = names.filter((n) => re.test(n) && !COLLECTED[runner].some((g) => path.matchesGlob(n, g)));
-    assert.deepEqual(wrong, [], `${runner} gains on names it does not collect`);
-    assert.ok(names.some((n) => re.test(n)), `${runner} gains on nothing`);
-  }
-});
-
-test('weakening: the runners are read from what the check launches; an unknown check gains on nothing', (t) => {
-  const steps = (argv) => `const STEPS = /* @steps */ [\n  {"name":"test","argv":${JSON.stringify(argv)}},\n];\n`;
-  const cases = [[['vitest', 'run'], ['vitest']], [['jest'], ['jest']], [['node', '--test'], ['node']], [['echo', 'ok'], []]];
-  for (const [argv, expected] of cases) assert.deepEqual(checkRunners(makeRepo(t, { files: { 'scripts/check.mjs': steps(argv) }, commit: false })), expected, argv.join(' '));
-  const py = makeRepo(t, { config: { ...baseConfig(), check: { argv: ['python', '-I', 'scripts/check.py'], file: 'scripts/check.py' } }, commit: false });
-  write(py, 'scripts/check.py', 'STEPS = [  # @steps\n  ["test",["pytest","-q"]],\n]\n');
-  assert.deepEqual(checkRunners(py), ['pytest']);
-  write(py, 'scripts/check.py', 'STEPS = [  # @steps\n  ["test",["unittest","discover","-q"]],\n]\n');
-  assert.deepEqual(checkRunners(py), ['unittest']);
-  assert.deepEqual(checkRunners(makeRepo(t, { config: null, commit: false })), [], 'no configuration');
-});
-
-test('weakening: in the working tree and against a base, the runner of the check decides what balances a rename', (t) => {
+test('weakening: a test renamed away is found in the working tree and against a base', (t) => {
   const vitestCheck = 'const STEPS = /* @steps */ [\n  {"name":"test","argv":["vitest","run"]},\n];\n';
   const repo = makeRepo(t, { files: { 'scripts/check.mjs': vitestCheck, 'src/a.test.ts': `${REN_JS.join('\n')}\n` } });
   git(repo, 'branch', '-f', 'base-branch');
@@ -552,8 +546,8 @@ test('weakening: bare calls of names imported from node:assert, and tap-style t.
   assert.deepEqual(reasons(deleted('test/core.js', required)), ['test/core.js:1 alta asserzioni tolte (2)']);
   const tap = ["const tap = require('tap');", "tap.test('a', (t) => {", '  t.equal(f(1), 1);', '  t.same(g(), []);', '  t.test("nested", (t) => { t.end(); });', '  t.end();', '});'];
   assert.deepEqual(reasons(deleted('spec/core.js', tap)), ['spec/core.js:1 alta asserzioni tolte (2)'], 'a tap file outside the usual names');
-  const moved = ["import { strictEqual } from 'node:assert/strict';", '  strictEqual(f(1), 1);', '  strictEqual(f(2), 2);'];
-  assert.deepEqual(reasons(deleted('test/a.mjs', moved) + added('test/b.mjs', moved), ['node']), [], 'losses and gains in the same unit');
+  const edited = [" import { strictEqual } from 'node:assert/strict';", '-  strictEqual(f(1), 1);', '-  strictEqual(f(2), 2);', '+  strictEqual(f(1), 2);', '+  strictEqual(f(2), 3);'];
+  assert.deepEqual(reasons(diff('test/a.test.mjs', edited, 4)), [], 'losses and gains in the same unit');
   assert.deepEqual(reasons(deleted('src/util.mjs', ['export const ok = (x) => x;', 'ok(1);', 'equal(2);'])), [], 'not imported from assert: not an assertion');
 });
 
@@ -562,15 +556,16 @@ test('weakening: assertions moved from a deleted non-test helper into a test fil
   assert.deepEqual(reasons(deleted('src/support/check-sum.mjs', helper) + diff('test/sum.test.mjs', ASSERTS(3).map((l) => `+${l}`), 4)), []);
 });
 
-test('weakening: a test file renamed to another test name passes, staged or not', (t) => {
-  const repo = makeRepo(t, { files: { 'scripts/check.mjs': 'const STEPS = [{"name":"test","argv":["vitest","run"]}];\n', 'src/a.test.ts': `${TWO.join('\n')}\n` } });
+test('weakening: a test file renamed to another test name is a finding, staged or not: a person approves the move', (t) => {
+  const repo = makeRepo(t, { files: { 'src/a.test.ts': `${TWO.join('\n')}\n` } });
   git(repo, 'branch', '-f', 'base-branch');
+  const at = (found) => found.map((f) => `${f.file} ${f.reason}`);
   fs.renameSync(path.join(repo, 'src', 'a.test.ts'), path.join(repo, 'src', 'b.test.ts'));
-  assert.deepEqual(workingTreeFindings(repo), [], 'a plain mv: deleted plus untracked');
+  assert.deepEqual(at(workingTreeFindings(repo)), ['src/a.test.ts asserzioni tolte (2)'], 'a plain mv: deleted plus untracked');
   git(repo, 'add', '-A');
-  assert.deepEqual(workingTreeFindings(repo), [], 'staged as a rename');
+  assert.deepEqual(at(workingTreeFindings(repo)), ['src/a.test.ts asserzioni tolte (2)'], 'staged as a rename');
   git(repo, 'commit', '-q', '-m', 'rename');
-  assert.deepEqual(baseFindings('base-branch', repo), []);
+  assert.deepEqual(at(baseFindings('base-branch', repo)), ['src/a.test.ts asserzioni tolte (2)']);
 });
 
 // ------------------------------------------------------------------------------- committed protected files (CI)
