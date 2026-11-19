@@ -547,6 +547,9 @@ export function runProgram(argv, { root = ROOT, allowed, timeoutMs = 120_000, in
     windowsHide: true,
     stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], // a tool that waits for input must not hang a hook or the check
     input,
+    // "git replace" makes git read another object wherever the replaced one is named: a committed blob replaced by
+    // the weakened one empties "git diff HEAD". Every git the harness starts reads the real objects.
+    env: name === 'git' ? { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' } : process.env,
   });
   if (r.error) {
     const timedOut = r.error.code === 'ETIMEDOUT';

@@ -46,7 +46,7 @@ function git(cwd, args, config = []) {
   const r = spawnSync(program.command, [...config.flatMap((c) => ['-c', c]), ...args], {
     cwd, encoding: 'utf8', shell: false, timeout: 120_000, windowsHide: true, maxBuffer: 256 * 1024 * 1024,
     // Never waits on a person: stdin closed, no credential prompt.
-    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1' }, // replace refs could show other objects
   });
   return { status: r.error ? null : r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }

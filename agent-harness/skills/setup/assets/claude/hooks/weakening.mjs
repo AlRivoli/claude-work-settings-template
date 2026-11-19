@@ -567,6 +567,19 @@ function hiddenFromDiff(root, deadline) {
     .map((entry) => ({ file: JSON.stringify(entry.slice(2)), line: 1, severity: 'alta', reason: HIDDEN }));
 }
 
+/**
+ * A finding for each replace ref: "git replace" swaps an object for another wherever git reads it. The scanners turn
+ * them off (runProgram), but a person reading "git diff" or "git log" by hand would still see the swapped objects.
+ * Throws when git cannot answer.
+ */
+function replaceRefs(root, deadline) {
+  const r = git(root, ['for-each-ref', '--format=%(refname)', 'refs/replace/'], deadline);
+  if (r.status !== 0) throw new Error('git for-each-ref failed');
+  // Quoted like a hidden index entry's name: a ref name comes from the repo.
+  return r.output.split('\n').filter(Boolean).map((ref) => ({ file: JSON.stringify(ref), line: 1, severity: 'alta',
+    reason: 'oggetto sostituito con git replace: git diff e git log a mano mostrano un altro contenuto. Chiedi all\'umano di guardarlo e di toglierlo (git replace -d)' }));
+}
+
 /** Findings in the working tree and the untracked files against HEAD. Throws when git cannot answer by `deadline`. */
 export function workingTreeFindings(root = ROOT, deadline = Infinity) {
   // Without rename detection a test renamed out of the runner's names shows as deleted, and its assertions count.
@@ -581,7 +594,7 @@ export function workingTreeFindings(root = ROOT, deadline = Infinity) {
       return null;
     }
   };
-  return [...hiddenFromDiff(root, deadline), ...unreadable([...tracked.tooLarge, ...untracked.tooLarge]), ...ignoredTests(root, ignored), ...scanDiff(tracked.text + untracked.diff, { readImage, deadline })];
+  return [...replaceRefs(root, deadline), ...hiddenFromDiff(root, deadline), ...unreadable([...tracked.tooLarge, ...untracked.tooLarge]), ...ignoredTests(root, ignored), ...scanDiff(tracked.text + untracked.diff, { readImage, deadline })];
 }
 
 /** The merge-base of two refs. Refs never read as options. Throws when git cannot answer. */
@@ -598,7 +611,7 @@ export function baseFindings(base, root = ROOT) {
   const sha = mergeBase(base, 'HEAD', root);
   const { text, tooLarge } = readDiff(root, ['--no-renames', sha, 'HEAD']);
   const readImage = (rel, side) => blob(root, side === 'before' ? sha : 'HEAD', rel);
-  return [...unreadable(tooLarge), ...scanDiff(text, { readImage })];
+  return [...replaceRefs(root), ...unreadable(tooLarge), ...scanDiff(text, { readImage })];
 }
 
 const REVIEW_MAX_LINES = 3000;

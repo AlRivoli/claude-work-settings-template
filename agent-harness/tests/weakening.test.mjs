@@ -468,6 +468,24 @@ test('weakening: the scanners turn the fsmonitor off', () => {
   assert.ok(options.some((o, i) => o === 'core.fsmonitor=false' && options[i - 1] === '-c'), options.join(' '));
 });
 
+// M-B: "git replace <old> <new>" makes every git command read <new> where HEAD has <old>: replacing the committed
+// blob with the weakened one leaves "git diff HEAD" empty. The scanners read with replace objects off, and a
+// replace ref is a finding of its own.
+test('weakening: git replace hides no change from the scan, and a replace ref is itself a finding', (t) => {
+  const repo = makeRepo(t, { files: { 'src/a.test.ts': "test('a', () => { expect(1).toBe(1); });\n" } });
+  const old = git(repo, 'rev-parse', 'HEAD:src/a.test.ts').stdout.trim();
+  write(repo, 'src/a.test.ts', `${'test'}.skip('a', () => {});\n`);
+  const weak = git(repo, 'hash-object', '-w', 'src/a.test.ts').stdout.trim();
+  assert.equal(git(repo, 'replace', old, weak).status, 0);
+  assert.equal(git(repo, 'diff', 'HEAD', '--', 'src/a.test.ts').stdout, '', 'the replace hides the change from a plain git diff');
+  const found = workingTreeFindings(repo).map((f) => `${f.file} ${f.reason}`);
+  assert.ok(found.includes('src/a.test.ts test saltato, isolato o lasciato da fare'), found.join('\n'));
+  assert.ok(found.some((f) => /^"refs\/replace\/[0-9a-f]+" .*git replace/.test(f)), found.join('\n'));
+  git(repo, 'branch', '-f', 'base-branch', 'HEAD');
+  git(repo, 'commit', '-q', '-am', 'weaken');
+  assert.ok(baseFindings('base-branch', repo).some((f) => /^"refs\/replace\//.test(f.file)), 'against a base too');
+});
+
 // LOW-2: core.worktree in the repo config points git at another folder. A clean copy there would hide the real tree
 // from the scan while the check runs on it: the scanners pin the work tree to the root they are given.
 test('weakening: core.worktree pointing at a clean copy does not blind the working-tree scan', (t) => {
