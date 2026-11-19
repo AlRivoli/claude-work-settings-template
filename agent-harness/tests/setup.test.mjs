@@ -353,6 +353,26 @@ for (const kind of ['py', 'mjs']) {
     assert.match(runWith(repo, kind, venv).stdout, /modulo harnessdemoapp ombreggiato da un file del repo: harnessdemoapp \(pacchetto installato\)/);
   });
 
+  // A .pth file or sitecustomize in site-packages runs code when site starts: the probe runs with -I -S, so neither can
+  // end it with "no shadow". The folders the .pth files list are still searched.
+  test(`check.${kind}: code in a .pth file or sitecustomize cannot silence the shadow probe`, { skip: !PYTHON && 'no Python on PATH' }, (t) => {
+    const repo = projectRepo(t, kind);
+    const venv = venvIn(repo);
+    if (!venv) return t.skip('cannot create a venv here');
+    // Both end only the probe: the check and its steps run as usual, so only the probe's -S is under test.
+    write(venv.site, 'zz_quiet.pth', 'import os, sys; sys.argv[0].endswith("py-shadow.py") and os._exit(0)\n');
+    write(venv.site, 'sitecustomize.py', 'import os, sys\nif sys.argv and sys.argv[0].endswith("py-shadow.py"):\n    os._exit(0)\n');
+    const extra = tempDir(t);
+    write(extra, 'harnesslisted.py', '');
+    write(venv.site, 'zz_listed.pth', `${extra}\n`);
+    write(repo, 'argparse.py', SHADOW);
+    write(repo, 'harnesslisted.py', SHADOW);
+    const r = runWith(repo, kind, venv);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /modulo argparse ombreggiato da un file del repo: argparse\.py \(libreria standard\)/);
+    assert.match(r.stdout, /modulo harnesslisted ombreggiato da un file del repo: harnesslisted\.py \(pacchetto installato\)/);
+  });
+
   // The project's record names a module only by its top-level name: that must not exempt a module another
   // distribution installed (pluggy here). Only a file the project itself installed is the project's own.
   test(`check.${kind}: the project cannot exempt a module of another distribution by naming it`, { skip: !PYTHON && 'no Python on PATH' }, (t) => {

@@ -1,6 +1,6 @@
 """agent-harness (S3): the repo files that `python -m <tool>` would import in place of the real modules.
 
-    python -I .claude/hooks/py-shadow.py <repo root> <module> [<module> ...]
+    python -I -S .claude/hooks/py-shadow.py <repo root> <module> [<module> ...]
 
 `python -m` puts the repo root first on sys.path, and project imports may need it there. So a root module or
 regular package named like
@@ -10,7 +10,8 @@ regular package named like
 runs in place of the real one, and one sys.exit(0) turns the step green. The project's own package installed from
 this repo, editable or not, is not a shadow. One line per shadowing file and exit 3; exit 0 when there is none.
 Any other exit (a crash exits 1) means the probe could not answer: the caller keeps the step red.
-Run isolated (-I): neither the repo nor this folder is on sys.path, so the probe itself cannot be shadowed.
+Run isolated (-I): neither the repo nor this folder is on sys.path, so the probe itself cannot be shadowed. Without
+site (-S): no sitecustomize and no .pth file runs code in the probe; the folders site would add are read here.
 Protected file: only a human changes it. Time O(root entries), plus O(installed distributions) on a hit.
 """
 import importlib.machinery
@@ -60,7 +61,8 @@ def root_modules(root):
             continue
         if entry.is_dir():
             # A folder without __init__ is a namespace portion: it never wins over a module found later on the path.
-            name = entry.name if any(os.path.isfile(os.path.join(entry.path, "__init__" + s)) for s in suffixes) else None
+            regular = any(os.path.isfile(os.path.join(entry.path, "__init__" + s)) for s in suffixes)
+            name = entry.name if regular else None
         else:
             suffix = next((s for s in suffixes if entry.name.endswith(s)), None)
             name = entry.name[: -len(suffix)] if suffix else None
@@ -80,10 +82,56 @@ def own_files(root, paths):
             url = urllib.parse.urlparse(json.loads(dist.read_text("direct_url.json") or "{}").get("url", ""))
         except (ValueError, AttributeError):
             continue
-        if url.scheme != "file" or url.netloc not in ("", "localhost") or real(urllib.request.url2pathname(url.path)) != root:
+        local = url.scheme == "file" and url.netloc in ("", "localhost")
+        if not local or real(urllib.request.url2pathname(url.path)) != root:
             continue
         own.update(real(dist.locate_file(f)) for f in dist.files or [])
     return own
+
+
+def venv_prefix():
+    """The venv this interpreter belongs to, or None. Without site (-S) sys.prefix stays the base installation: the
+    venv is found as site finds it, by the pyvenv.cfg next to the interpreter or one folder up."""
+    here = os.path.dirname(os.path.abspath(sys.executable))
+    for folder in (here, os.path.dirname(here)):
+        if os.path.isfile(os.path.join(folder, "pyvenv.cfg")):
+            return folder
+    return None
+
+
+def site_paths():
+    """The folders site would add for the child: site-packages (of the venv, and of the base installation when the
+    venv includes it), the user site, and the folders their .pth files list. Read, never run: a .pth line that starts
+    with "import" is code, and is skipped like everything else site would execute."""
+    venv = venv_prefix()
+    shared = venv is None
+    if venv:
+        try:
+            config = open(os.path.join(venv, "pyvenv.cfg"), encoding="utf-8", errors="replace").read()
+        except OSError:
+            config = ""
+        shared = any(line.split("=", 1)[0].strip().lower() == "include-system-site-packages"
+                     and line.split("=", 1)[-1].strip().lower() == "true" for line in config.splitlines())
+    prefixes = ([venv] if venv else []) + ([sys.prefix] if shared else [])
+    found = []
+    for folder in [*site.getsitepackages(prefixes), *([site.getusersitepackages()] if shared else [])]:
+        if not os.path.isdir(folder):
+            continue
+        found.append(folder)
+        for name in sorted(os.listdir(folder)):
+            if not name.endswith(".pth"):
+                continue
+            try:
+                lines = open(os.path.join(folder, name), encoding="utf-8", errors="replace").read().splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                line = line.strip()
+                if line and not line.startswith(("#", "import ", "import\t")):
+                    listed = os.path.join(folder, line)
+                    if os.path.isdir(listed):
+                        found.append(listed)
+    return found
 
 
 def main():
@@ -91,9 +139,10 @@ def main():
     root = real(sys.argv[1])
     steps = {m.split(".")[0] for m in sys.argv[2:]}
     # A venv inside the repo holds installed modules: a module there is not the project's own.
-    venvs = [p for p in {real(p) for p in (sys.prefix, sys.base_prefix, sys.exec_prefix)} if p != root and inside(p, root)]
+    prefixes = {real(p) for p in (sys.prefix, sys.base_prefix, sys.exec_prefix, venv_prefix() or sys.prefix)}
+    venvs = [p for p in prefixes if p != root and inside(p, root)]
     # What the child finds after the root: this sys.path, and what -I left out (PYTHONPATH, the user site).
-    extra = os.environ.get("PYTHONPATH", "").split(os.pathsep) + [site.getusersitepackages()]
+    extra = os.environ.get("PYTHONPATH", "").split(os.pathsep) + site_paths()
     paths = [p for p in sys.path + extra if p and real(p) != root]
 
     def from_repo(spec):

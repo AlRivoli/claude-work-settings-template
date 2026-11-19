@@ -27,14 +27,14 @@ const minimum = (() => {
 
 // `<python> -m <module>` puts the repo root first on sys.path: a repo file named like the module, or like anything it
 // imports (argparse, pluggy), would run in its place. The harness probe answers before every step, because an earlier
-// step can write such a file, isolated (-I) so the question itself cannot be shadowed: exit 0 none, exit 3 one line
+// step can write such a file, isolated (-I -S) so the question itself cannot be shadowed: exit 0 none, exit 3 one line
 // per shadowing file, anything else no answer.
 const PROBE = path.join(ROOT, '.claude', 'hooks', 'py-shadow.py');
 
 /** Why this `-m` step must not run, or null. */
 function shadowed([python, , module]) {
   if (!fs.statSync(PROBE, { throwIfNoEntry: false })?.isFile()) return 'manca .claude/hooks/py-shadow.py: /agent-harness:setup 3';
-  const r = runProgram([python, '-I', PROBE, ROOT, module], { root: ROOT, allowed, timeoutMs: 120_000 });
+  const r = runProgram([python, '-I', '-S', PROBE, ROOT, module], { root: ROOT, allowed, timeoutMs: 120_000 });
   if (r.status === 0) return null;
   if (r.status === 3) return r.output.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join('; ');
   return `controllo dei moduli ombreggiati non riuscito (${r.status === null ? 'non parte' : `exit ${r.status}`})`;

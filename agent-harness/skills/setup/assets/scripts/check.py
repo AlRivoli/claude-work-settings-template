@@ -30,12 +30,13 @@ MAX_REPORT_BYTES = 64 * 1024 * 1024
 def shadowed():
     """Why every step must stay red because a repo file would run in place of a module, or None.
 
-    The harness probe answers in an isolated interpreter (-I), so the question itself cannot be shadowed.
+    The harness probe answers in an isolated interpreter (-I -S), so neither the repo nor a .pth file can steer it.
     """
     if not PROBE.is_file():
         return "manca .claude/hooks/py-shadow.py: /agent-harness:setup 3"
     try:
-        r = subprocess.run([sys.executable, "-I", str(PROBE), str(ROOT), *[args[0] for _, args in STEPS]], cwd=ROOT,
+        modules = [args[0] for _, args in STEPS]
+        r = subprocess.run([sys.executable, "-I", "-S", str(PROBE), str(ROOT), *modules], cwd=ROOT,
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, shell=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         return "controllo dei moduli ombreggiati non parte: %s" % type(error).__name__
