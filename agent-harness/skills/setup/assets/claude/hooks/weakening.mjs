@@ -18,9 +18,11 @@
 // package.json and pyproject.toml, O(file size) to read and compare both sides, and one Python process in all when
 // at least one pyproject.toml changed.
 //
-// Test configuration that the check's runners read as data is compared as data: the top-level "jest" value of a
-// package.json and the tool.pytest table of a pyproject.toml, parsed on both sides. Any difference is a finding;
-// a side that cannot be parsed or read is one too. Other configuration files are read line by line.
+// Configuration the check's tools read as data is compared as data, parsed on both sides: in a package.json the
+// top-level "jest", "knip", "eslintConfig", "c8" and "nyc" values, in a pyproject.toml the tool.pytest, tool.ruff,
+// tool.mypy, tool.pyright, tool.coverage and tool.vulture tables with their subtables. Any difference is a finding,
+// naming the key paths; a side that cannot be parsed or read is one too. Dependencies are not compared. Other
+// configuration files (setup.cfg, tox.ini, ruff.toml, mypy.ini, .coveragerc, jest.config.*) are read line by line.
 //
 // Assertions: a file that keeps existing must not lose more than it gains (removed minus added, in that file). A test
 // file that is deleted or renamed away (no rename detection: a rename is a deletion plus a new file) loses all of its
@@ -131,10 +133,14 @@ const CONFIG_OPTION = {
 const CONFIG_KEY = { severity: 'alta', reason: SELECTION, re: new RegExp(`^\\s*["']?(?:${SELECTION_KEYS})["']?\\s*[:=](?!=)`) };
 // Code loaded into the runner or the type checker (mypy plugins), or put first on the import path (pytest pythonpath).
 const PLUGIN_KEY = { severity: 'alta', reason: 'codice caricato dal check o messo in testa al percorso di import: può decidere l\'esito', re: /^\s*["']?(?:plugins|pythonpath)["']?\s*[:=](?!=)/ };
-// Keys that take files out of lint, type checking, tests or coverage (ruff, mypy, vitest, coverage).
+// Keys that take files out of lint, type checking, tests or coverage (ruff, mypy, vitest, coverage). These key rules see
+// only the line that names the key: an item added to a multi-line array, or an entry under a table opened earlier,
+// has none. In a pyproject.toml the tool tables are compared as data for that (TOML_TABLES); in setup.cfg, tox.ini,
+// ruff.toml, mypy.ini and .coveragerc these lines are all there is.
 const EXCLUDE_KEY = { severity: 'media', reason: 'file tolti dal controllo (exclude, omit)', re: /^\s*["']?(?:exclude|extend-exclude|force-exclude|omit|exclude_lines|exclude_also)["']?\s*[:=](?!=)/ };
-// Keys that switch a lint, type or coverage rule off (extend-ignore, ignore_errors, per-file-ignores). Not in
-// package.json, where "ignore" is also the name of a common dependency. "pkg-ignore==1.0" is a requirement, not a key.
+// Keys that switch a lint, type or coverage rule off (extend-ignore, ignore_errors, per-file-ignores), with the same
+// reach as the exclude keys above. Not in package.json, where "ignore" is also the name of a common dependency (its
+// tool keys are compared as data, JSON_KEYS). "pkg-ignore==1.0" is a requirement, not a key.
 // The key first, then "ignore" in it: one "[\w.-]*ignore[\w.-]*" is quadratic on a long line of "ignoreignore".
 const KEY_NAME = /^\s*["']?([a-z_][\w.-]*)["']?\s*[:=](?!=)/i;
 const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: { test: (text) => /ignore/i.test(KEY_NAME.exec(text)?.[1] ?? '') } };
@@ -247,20 +253,26 @@ const C_ESCAPES = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '
 
 // ------------------------------------------------------------------------------- test configuration as data
 
-// The files whose test configuration is compared as data, and what of them: jest reads the "jest" value of
-// package.json, pytest the tool.pytest table of pyproject.toml.
+// The files whose configuration is compared as data; what of them: JSON_KEYS and TOML_TABLES.
 const TEST_CONFIG = [
   { re: /(?:^|\/)package\.json$/i, kind: 'json' },
   { re: /(?:^|\/)pyproject\.toml$/i, kind: 'toml' },
 ];
 const CHANGED = 'configurazione dei test cambiata';
+const TOOL_CHANGED = 'configurazione di lint, tipi o copertura cambiata';
 const UNVERIFIABLE = (why) => `configurazione dei test non verificabile (${why}): va guardata da una persona`;
+// What is compared as data, with the reason of a difference: the tables under [tool] of a pyproject.toml (subtables
+// included: tool.ruff.lint.per-file-ignores, tool.coverage.report), the top-level keys of a package.json. Neither
+// file is protected, and a line rule sees only the line of a key: an item added to a multi-line array, an entry under
+// an existing table or a deleted fail_under have none. Dependencies are not compared: a bump is not a finding.
+const TOML_TABLES = { pytest: CHANGED, ruff: TOOL_CHANGED, mypy: TOOL_CHANGED, pyright: TOOL_CHANGED, coverage: TOOL_CHANGED, vulture: TOOL_CHANGED };
+const JSON_KEYS = { jest: CHANGED, knip: TOOL_CHANGED, eslintConfig: TOOL_CHANGED, c8: TOOL_CHANGED, nyc: TOOL_CHANGED };
 
 // tomllib needs Python 3.11. -I: no user site, no PYTHON* variables, no current folder on sys.path, so nothing from
 // the repo is imported. -S: no site module either, so no sitecustomize and no .pth file runs code. The texts come on
 // stdin, the tables go back as one JSON line.
 export const PYTHON = process.platform === 'win32' ? ['py', '-3', '-I', '-S'] : ['python3', '-I', '-S'];
-const PYTEST_TABLES = `import json, math, sys
+const TOOL_TABLES = `import json, math, sys
 if sys.version_info < (3, 11):
     print(json.dumps({"old": "%d.%d" % sys.version_info[:2]}))
     sys.exit(0)
@@ -283,13 +295,16 @@ for text in json.loads(sys.stdin.buffer.read().decode("utf-8")):
         tables.append({"error": "toml"})
         continue
     tool = doc.get("tool")
-    tables.append({"pytest": plain(tool["pytest"]) if isinstance(tool, dict) and "pytest" in tool else None})
+    tables.append({name: plain(tool[name]) if isinstance(tool, dict) and name in tool else None for name in ${JSON.stringify(Object.keys(TOML_TABLES))}})
 sys.stdout.write(json.dumps({"tables": tables}) + "\\n")
 `;
 
-/** The tool.pytest table of each TOML text (null: no file), as { pytest } or { error }; or { failed: why } for all. */
-function pytestTables(texts, python, deadline) {
-  const r = runProgram([...python, '-c', PYTEST_TABLES], {
+/**
+ * The TOML_TABLES of each TOML text (null: no file), as { pytest, ruff, ... } (null: no such table) or { error }; or
+ * { failed: why } for all.
+ */
+function toolTables(texts, python, deadline) {
+  const r = runProgram([...python, '-c', TOOL_TABLES], {
     root: os.tmpdir(), allowed: new Set([python[0]]), systemOnly: true, input: JSON.stringify(texts), timeoutMs: timeLeft(deadline, 60_000),
   });
   if (r.missing) return { failed: 'Python 3.11 o successivo non trovato' };
@@ -319,18 +334,18 @@ function changedPaths(a, b, at, out = []) {
   return out;
 }
 
-/** The finding for a test configuration that differs between the two sides, or null. */
-function configChange(config, before, after) {
-  const paths = changedPaths(before, after, config.root);
+/** The finding for a configuration value (at `root`) that differs between the two sides, or null. */
+function configChange(config, root, reason, before, after) {
+  const paths = changedPaths(before, after, root);
   if (paths.length === 0) return null;
   // Quoted: a key from the repo may hold a newline, which would print a line that looks like the scanner's own.
   const shown = paths.slice(0, MAX_PATHS).map((p) => JSON.stringify(sanitize(p).slice(0, 80))).join(', ');
   const more = paths.length > MAX_PATHS ? ` e altri ${paths.length - MAX_PATHS}` : '';
-  return { file: config.file, line: config.line, severity: 'alta', reason: `${CHANGED}: ${shown}${more}` };
+  return { file: config.file, line: config.line, severity: 'alta', reason: `${reason}: ${shown}${more}` };
 }
 
 /**
- * Findings for the test configuration files of a diff, compared as data. `readImage(file, side)` gives the text of a
+ * Findings for the configuration files of a diff (TOML_TABLES, JSON_KEYS), compared as data. `readImage(file, side)` gives the text of a
  * side that exists ("before", "after"), or null when it cannot be read; a side that does not exist is an empty
  * object. Fails closed: a side that cannot be read or parsed, and a Python that is missing, too old or late, are
  * findings. O(size of the files); one Python process for all the pyproject.toml files, none without one.
@@ -351,22 +366,26 @@ function testConfigFindings(configs, readImage, python, deadline) {
     else {
       try {
         const [before, after] = [texts.before, texts.after].map((t) => (t === null ? {} : JSON.parse(t)));
-        // The top-level value only: jest reads that one, and a "jest" dependency version is not configuration.
-        const change = configChange(config, isPlain(before) ? own(before, 'jest') : undefined, isPlain(after) ? own(after, 'jest') : undefined);
-        if (change) findings.push(change);
+        // Top-level values only: the tools read those, and a "jest" or "c8" dependency version is not configuration.
+        for (const [key, reason] of Object.entries(JSON_KEYS)) {
+          const change = configChange(config, key, reason, isPlain(before) ? own(before, key) : undefined, isPlain(after) ? own(after, key) : undefined);
+          if (change) findings.push(change);
+        }
       } catch {
         unverifiable(config, 'JSON non valido');
       }
     }
   }
   if (toml.length > 0) {
-    const answer = pytestTables(toml.flatMap(({ texts }) => [texts.before, texts.after]), python, deadline);
+    const answer = toolTables(toml.flatMap(({ texts }) => [texts.before, texts.after]), python, deadline);
     toml.forEach(({ config }, i) => {
       if (answer.failed) return unverifiable(config, answer.failed);
       const [before, after] = answer.tables.slice(2 * i, 2 * i + 2);
       if (before.error || after.error) return unverifiable(config, 'TOML non valido');
-      const change = configChange(config, before.pytest ?? undefined, after.pytest ?? undefined);
-      if (change) findings.push(change);
+      for (const [name, reason] of Object.entries(TOML_TABLES)) {
+        const change = configChange(config, `tool.${name}`, reason, own(before, name) ?? undefined, own(after, name) ?? undefined);
+        if (change) findings.push(change);
+      }
     });
   }
   return findings;
@@ -456,7 +475,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
         configFile: THRESHOLD_FILE.test(file), kind, ignoreFile: IGNORE_FILE.test(file), testCode: TEST_CODE(file),
       };
       // A file with no "---" line is new (an untracked file has none either).
-      if (kind && !skip) configs.push({ file, kind, root: kind === 'json' ? 'jest' : 'tool.pytest', line: 1, before: oldName !== null, after: newName !== null, hunks: 0 });
+      if (kind && !skip) configs.push({ file, kind, line: 1, before: oldName !== null, after: newName !== null, hunks: 0 });
       continue;
     }
     const hunk = raw.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
@@ -469,10 +488,10 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
     if (header || skip) continue;
     if (raw.startsWith('+')) {
       const text = raw.slice(1);
-      // package.json and pyproject.toml: their test selection is compared as data, not matched line by line. A
-      // package.json script runs every kind of tool, and "ignore" there is a common dependency. A pyproject.toml keeps
-      // the option check for its task tables (poe, tox, hatch), which run pytest outside tool.pytest, and the plugin and
-      // exclude keys of the other tools (tool.mypy plugins, tool.ruff exclude).
+      // package.json and pyproject.toml: their tool configuration is compared as data (JSON_KEYS, TOML_TABLES). A
+      // package.json script runs every kind of tool, and "ignore" there is a common dependency: no key rules. A
+      // pyproject.toml keeps the option check for its task tables (poe, tox, hatch), which run pytest outside
+      // tool.pytest, and the key rules as a first, line-level look at the tool tables.
       const rules = !stats.configFile ? ADDED : stats.kind === 'json' ? ADDED : stats.kind === 'toml' ? [...ADDED, CONFIG_OPTION, IGNORE_KEY, PLUGIN_KEY, EXCLUDE_KEY] : [...ADDED, CONFIG_KEY, CONFIG_OPTION, IGNORE_KEY, PLUGIN_KEY, EXCLUDE_KEY];
       // One finding per reason and line: a general rule and a configuration rule may see the same option.
       const reasonsHere = new Set(rules.filter((rule) => rule.re.test(text)).map((rule) => `${rule.severity}\0${rule.reason}`));

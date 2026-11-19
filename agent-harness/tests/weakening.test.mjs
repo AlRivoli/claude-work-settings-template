@@ -209,7 +209,7 @@ test('weakening: pyproject.toml, an option that runs no test in a task table is 
 });
 
 test('weakening: pyproject.toml, an unchanged tool.pytest gives no finding, whatever else changed', { skip: !hasTomllib && 'Python 3.11+ with tomllib not found' }, () => {
-  const after = '[tool.pytest.ini_options]\naddopts = \'-q\'\n\n[project]\nname = "y"\ndependencies = ["requests", "httpx"]\n[tool.ruff]\nline-length = 100\n';
+  const after = '[tool.pytest.ini_options]\naddopts = \'-q\'\n\n[project]\nname = "y"\ndependencies = ["requests", "httpx"]\n[tool.black]\nline-length = 100\n';
   assert.deepEqual(changedIn(diff('pyproject.toml', ['+x'], 3), PYPROJECT, after), []);
   assert.deepEqual(changedIn(added('pyproject.toml', ['x']), null, '[project]\nname = "x"\n'), [], 'a new file without tool.pytest');
 });
@@ -260,6 +260,90 @@ test('weakening: pyproject.toml, a tool.pytest change is found in the working tr
   git(repo, 'add', '-A');
   git(repo, 'commit', '-q', '-m', 'weaken');
   assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file} ${f.reason}`), ['pyproject.toml configurazione dei test cambiata: "tool.pytest.ini_options.testpaths"']);
+});
+
+// H-B: pyproject.toml is not protected, and the line rules saw only the line of a key: an item added to an existing
+// multi-line array, an entry under an existing per-file-ignores table, a strict mode turned off or a fail_under
+// deleted switched lint, types or coverage off with no finding. The tool tables are compared as data, like tool.pytest.
+const TOOLS_TOML = `[project]
+name = "x"
+dependencies = ["requests==2.31"]
+
+[tool.ruff]
+extend-exclude = [
+  "build",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+
+[tool.mypy]
+strict = true
+plugins = [
+  "pydantic.mypy",
+]
+
+[tool.pyright]
+typeCheckingMode = "strict"
+
+[tool.coverage.run]
+omit = [
+  "*/migrations/*",
+]
+
+[tool.coverage.report]
+fail_under = 90
+
+[tool.vulture]
+min_confidence = 80
+`;
+const TOOL_WEAKENINGS = {
+  'tool.ruff.extend-exclude': ['  "build",\n', '  "build",\n  "src",\n'],
+  'tool.ruff.lint.select': ['select = ["E", "F", "B", "S"]', 'select = ["E"]'],
+  'tool.ruff.lint.per-file-ignores.src/*': ['"tests/*" = ["S101"]\n', '"tests/*" = ["S101"]\n"src/*" = ["ALL"]\n'],
+  'tool.mypy.strict': ['strict = true', 'strict = false'],
+  'tool.mypy.plugins': ['  "pydantic.mypy",\n', '  "pydantic.mypy",\n  "evil_plugin",\n'],
+  'tool.pyright.typeCheckingMode': ['typeCheckingMode = "strict"', 'typeCheckingMode = "off"'],
+  'tool.coverage.run.omit': ['  "*/migrations/*",\n', '  "*/migrations/*",\n  "src/*",\n'],
+  'tool.coverage.report.fail_under': ['fail_under = 90\n', ''],
+  'tool.vulture.min_confidence': ['min_confidence = 80', 'min_confidence = 100'],
+};
+const TOOL_CHANGED = 'alta configurazione di lint, tipi o copertura cambiata';
+
+for (const [key, [from, to]] of Object.entries(TOOL_WEAKENINGS)) {
+  test(`weakening: pyproject.toml, a change to a lint, type or coverage table is found (${key})`, { skip: !hasTomllib && 'Python 3.11+ with tomllib not found' }, () => {
+    assert.ok(TOOLS_TOML.includes(from), from);
+    assert.deepEqual(changedIn(diff('pyproject.toml', ['+x'], 3), TOOLS_TOML, TOOLS_TOML.replace(from, to)), [`pyproject.toml ${TOOL_CHANGED}: ${JSON.stringify(key)}`]);
+  });
+}
+
+test('weakening: pyproject.toml, a dependency bump next to the tool tables is not a finding, in the working tree or against a base', { skip: !hasTomllib && 'Python 3.11+ with tomllib not found' }, (t) => {
+  const bumped = TOOLS_TOML.replace('dependencies = ["requests==2.31"]', 'dependencies = [\n  "requests==2.32",\n  "httpx>=0.27",\n]');
+  assert.deepEqual(changedIn(diff('pyproject.toml', ['+x'], 3), TOOLS_TOML, bumped), []);
+  const repo = makeRepo(t, { files: { 'pyproject.toml': TOOLS_TOML } });
+  git(repo, 'branch', '-f', 'base-branch');
+  write(repo, 'pyproject.toml', bumped);
+  assert.deepEqual(workingTreeFindings(repo), []);
+  // The multi-line array item, through a real git diff: the added line '  "src",' says nothing by itself.
+  write(repo, 'pyproject.toml', TOOLS_TOML.replace(...TOOL_WEAKENINGS['tool.ruff.extend-exclude']));
+  const expected = [`pyproject.toml ${TOOL_CHANGED.replace(/^alta /, '')}: "tool.ruff.extend-exclude"`];
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file} ${f.reason}`), expected);
+  git(repo, 'commit', '-q', '-am', 'weaken');
+  assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file} ${f.reason}`), expected);
+});
+
+test('weakening: package.json, a change to knip, eslintConfig, c8 or nyc is found; a dependency bump is not', () => {
+  const pkg = (extra) => JSON.stringify({ name: 'x', devDependencies: { c8: '^9.0.0', nyc: '^15.0.0', knip: '^5.0.0' }, knip: { entry: ['src/index.ts'] },
+    eslintConfig: { rules: { 'no-unused-vars': 'error' } }, c8: { lines: 90 }, nyc: { 'check-coverage': true }, ...extra }, null, 2);
+  const before = pkg({});
+  for (const [extra, key] of [[{ knip: { entry: ['src/index.ts'], ignore: ['src/**'] } }, 'knip.ignore'], [{ eslintConfig: { rules: { 'no-unused-vars': 'off' } } }, 'eslintConfig.rules.no-unused-vars'],
+    [{ c8: { lines: 10 } }, 'c8.lines'], [{ nyc: { 'check-coverage': false } }, 'nyc.check-coverage'], [{ c8: undefined }, 'c8']]) {
+    assert.deepEqual(changedIn(diff('package.json', ['+x'], 3), before, pkg(extra)), [`package.json ${TOOL_CHANGED}: ${JSON.stringify(key)}`], key);
+  }
+  assert.deepEqual(changedIn(diff('package.json', ['+x'], 3), before, pkg({ devDependencies: { c8: '^10.0.0', nyc: '^17.0.0', knip: '^5.1.0', eslint: '^9.0.0' } })), []);
 });
 
 test('weakening: a jest key added to an existing jest object of package.json is found, in the working tree and against a base', (t) => {
