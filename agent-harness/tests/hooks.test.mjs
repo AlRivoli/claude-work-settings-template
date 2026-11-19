@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { GREP_SECRET_EXCLUDES, expandBraces, stopCounterDir } from '../skills/setup/assets/claude/hooks/lib.mjs';
 import { ENV_SECRET_NAMES, KEY_NAMES } from '../skills/setup/scripts/apply-layer.mjs';
 import { APPLY_LAYER, HOOKS, WIN, baseConfig, git, makeRepo, runHook, sessionId, tempDir, write, write$ } from './helpers.mjs';
@@ -314,10 +314,82 @@ test('file check: a file name that looks like an option is passed as ./-name', (
 
 // ----------------------------------------------------------------------------------------------------- S6 stop
 
-const stop = (repo, { active = false, id = sessionId(), env = {} } = {}) => runHook(repo, 'stop-check.mjs', { session_id: id, stop_hook_active: active, hook_event_name: 'Stop' }, env);
 // A private counter folder for a test: XDG_RUNTIME_DIR on POSIX, the temp folder on Windows.
 const isolated = (tmp) => ({ TMP: tmp, TEMP: tmp, TMPDIR: tmp, XDG_RUNTIME_DIR: tmp });
+// Every Stop records the base of its session next to the counters: by default in a folder of this file, never the user's.
+const STOP_TMP = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-harness-stop-tests-')));
+after(() => fs.rmSync(STOP_TMP, { recursive: true, force: true }));
+const stop = (repo, { active = false, id = sessionId(), env = {} } = {}) => runHook(repo, 'stop-check.mjs', { session_id: id, stop_hook_active: active, hook_event_name: 'Stop' }, { ...isolated(STOP_TMP), ...env });
 const counterOf = (repo, id, tmp) => path.join(tmp ? stopCounterDir({ tmp, runtime: tmp }) : stopCounterDir(), `${crypto.createHash('sha256').update(`${repo}\0${id}`).digest('hex').slice(0, 32)}.json`);
+const baseOf = (repo, id, tmp) => counterOf(repo, id, tmp).replace(/\.json$/, '.base');
+
+// H-A: the Stop compared the working tree with HEAD only, so "git commit -am" took a weakening out of its sight. It
+// compares from the HEAD recorded at the first Stop of the session (or, before that, the merge-base with the upstream).
+test('stop: a weakening or a protected change committed during the session still blocks', (t) => {
+  const repo = makeRepo(t);
+  const id = sessionId();
+  const env = isolated(tempDir(t, 'agent-harness-tmp-'));
+  assert.ok(silent(stop(repo, { id, env })), 'the first Stop records the base');
+  write(repo, 'src/a.test.ts', `${'it'}.only('x', () => {});\n`);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'fix');
+  let r = stop(repo, { id, env });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /indebolisce[\s\S]*src\/a\.test\.ts:1/);
+  // More commits on top, one of them to a protected file: both still show.
+  write(repo, 'src/app.ts', 'export const x = 2;\n');
+  git(repo, 'commit', '-q', '-am', 'more');
+  write(repo, 'tsconfig.json', '{"compilerOptions":{"strict":false}}\n');
+  git(repo, 'commit', '-q', '-am', 'types');
+  r = stop(repo, { id, env });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /File protetti diversi da HEAD[\s\S]*tsconfig\.json/);
+  assert.match(r.stderr, /src\/a\.test\.ts:1/);
+  // Undone in a later commit: the net change from the base is what counts.
+  fs.rmSync(path.join(repo, 'src', 'a.test.ts'));
+  write(repo, 'tsconfig.json', '{}\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'undo');
+  assert.ok(silent(stop(repo, { id, env })));
+  // A later turn never moves the base forward.
+  assert.match(fs.readFileSync(baseOf(repo, id, env.TMP), 'utf8'), /^[0-9a-f]{40,64}$/);
+});
+
+test('stop: before any base is recorded, commits since the merge-base with the upstream are compared', (t) => {
+  const repo = makeRepo(t);
+  git(repo, 'branch', 'base-branch');
+  assert.equal(git(repo, 'branch', '--set-upstream-to=base-branch').status, 0);
+  write(repo, 'src/a.test.ts', `${'it'}.only('x', () => {});\n`);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'turn one');
+  const r = stop(repo);
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /src\/a\.test\.ts:1/);
+});
+
+test('stop: history rewritten under the recorded base is reported and compared from the merge-base, never a silent pass', (t) => {
+  const repo = makeRepo(t);
+  write(repo, 'src/b.ts', 'export const b = 1;\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'second');
+  const id = sessionId();
+  const env = isolated(tempDir(t, 'agent-harness-tmp-'));
+  assert.ok(silent(stop(repo, { id, env })));
+  // The branch moved back under the recorded base, and a weakening committed on top.
+  assert.equal(git(repo, 'checkout', '-q', '-B', 'harness/test', 'HEAD~1').status, 0);
+  write(repo, 'src/a.test.ts', `${'it'}.only('x', () => {});\n`);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'rewrite');
+  let r = stop(repo, { id, env });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /storia riscritta/);
+  assert.match(r.stderr, /src\/a\.test\.ts:1/);
+  // A base file that does not hold a commit blocks too.
+  fs.writeFileSync(baseOf(repo, id, env.TMP), 'not a commit');
+  r = stop(repo, { id, env });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /base della sessione/);
+});
 
 test('stop: green and clean lets the turn end silently', (t) => {
   const repo = makeRepo(t);

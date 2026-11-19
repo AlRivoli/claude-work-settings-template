@@ -418,13 +418,17 @@ export const protectionRules = (config) => [
 ];
 
 const committedCache = new Map();
-/** Canonical paths tracked in HEAD. null when git cannot answer: callers treat that as "committed" (fail closed). */
-export function committedFiles(root = ROOT, timeoutMs = 60_000) {
-  if (!committedCache.has(root)) {
-    const r = runProgram(['git', '-c', 'core.quotepath=off', 'ls-tree', '-r', '-z', '--name-only', 'HEAD'], { root, allowed: new Set(['git']), timeoutMs });
-    committedCache.set(root, r.status === 0 ? new Set(r.output.split('\0').filter(Boolean).map(canonical)) : null);
+/**
+ * Canonical paths tracked in `rev` (HEAD, or a commit sha). null when git cannot answer: callers treat that as
+ * "committed" (fail closed).
+ */
+export function committedFiles(root = ROOT, timeoutMs = 60_000, rev = 'HEAD') {
+  const key = `${root}\0${rev}`;
+  if (!committedCache.has(key)) {
+    const r = runProgram(['git', '-c', 'core.quotepath=off', 'ls-tree', '-r', '-z', '--name-only', rev], { root, allowed: new Set(['git']), timeoutMs });
+    committedCache.set(key, r.status === 0 ? new Set(r.output.split('\0').filter(Boolean).map(canonical)) : null);
   }
-  return committedCache.get(root);
+  return committedCache.get(key);
 }
 
 /**

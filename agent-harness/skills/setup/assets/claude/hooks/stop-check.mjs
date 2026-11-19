@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // agent-harness Stop hook (S6): the turn does not end while
 //   - the single check is red (a check that does not start is red),
-//   - the diff against HEAD adds skip/only markers or other weakenings,
-//   - a protected file differs from HEAD, or one that git ignores sits under .claude or .githooks,
+//   - the diff from the session base adds skip/only markers or other weakenings,
+//   - a protected file differs from the session base, or one that git ignores sits under .claude or .githooks,
 //   - .claude/settings.local.json switches the hooks off or moves what they run.
 // Exit 2 sends the reason back to the model. After stop.maxAttempts blocks in a row it lets go (exit 0) and tells
 // the human the check is RED. `stop_hook_active` only counts attempts, it never lets a red check through.
 // The counter lives outside the repo, one file per session; rewriting it can only bring the RED message forward.
 // Giving up RED also appends a line without content to stop-rosso.log next to the counters, for unattended runs.
 // The unattended skip (two consents) skips only the check: the git scans, which take seconds, still block.
+// The session base is the HEAD recorded at the first Stop of the session, written once next to the counters and never
+// moved: what the agent commits later is still compared. Before it exists, the merge-base with the upstream.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -45,11 +47,15 @@ function privateDir() {
   return dir;
 }
 
-/** The counter file of this session, or null. session_id is hook input: hashed, so it can never shape a path. */
-function counterFile(sessionId) {
+/**
+ * A file of this session in the private folder ("json": the counter, "base": the session base), or null. session_id
+ * is hook input: hashed, so it can never shape a path.
+ */
+function sessionFile(sessionId, extension) {
   const dir = privateDir();
-  return dir && path.join(dir, `${crypto.createHash('sha256').update(`${ROOT}\0${sessionId}`).digest('hex').slice(0, 32)}.json`);
+  return dir && path.join(dir, `${crypto.createHash('sha256').update(`${ROOT}\0${sessionId}`).digest('hex').slice(0, 32)}.${extension}`);
 }
+const counterFile = (sessionId) => sessionFile(sessionId, 'json');
 
 /**
  * Appends "<UTC time> sessione=<sha256 of session_id> stop esaurito ROSSO" to stop-rosso.log in the private folder:
@@ -107,15 +113,90 @@ function writeAttempts(file, attempts) {
 const git = (args) => runProgram(['git', ...gitScanConfig(ROOT), ...args], { root: ROOT, allowed: new Set(['git']), timeoutMs: timeLeft(DEADLINE, GIT_CAP_MS) });
 
 /**
- * Files that differ from HEAD (tracked, staged or not, and untracked), or null when git cannot say. Without rename
- * detection: a protected file moved away with git mv is listed by its old name too.
+ * Files that differ from `base` (committed since, staged or not, and untracked), or null when git cannot say.
+ * Without rename detection: a protected file moved away with git mv is listed by its old name too.
  */
-function changedFiles() {
-  if (git(['rev-parse', '--verify', '-q', 'HEAD']).status !== 0) return null;
-  const tracked = git(['diff', '--name-only', '-z', '--no-renames', 'HEAD']);
+function changedFiles(base) {
+  const tracked = git(['diff', '--name-only', '-z', '--no-renames', base]);
   const untracked = git([...UNTRACKED.config, ...UNTRACKED.args]);
   if (tracked.status !== 0 || untracked.status !== 0) return null;
   return [...tracked.output.split('\0'), ...untracked.output.split('\0')].filter(Boolean);
+}
+
+const SHA = /^[0-9a-f]{40,64}$/;
+/** The commit sha a revision names, or null. Revisions here are fixed words or shas, never input. */
+function commitOf(rev) {
+  const r = git(['rev-parse', '--verify', '-q', `${rev}^{commit}`]);
+  const sha = r.output.trim();
+  return r.status === 0 && SHA.test(sha) ? sha : null;
+}
+function mergeBase(a, b) {
+  const r = git(['merge-base', a, b]);
+  const sha = r.output.trim();
+  return r.status === 0 && SHA.test(sha) ? sha : null;
+}
+// ponytail: one small file per session, kept for its whole life; files older than this go when a new one is written.
+const BASE_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
+
+/** The base recorded for this session: a sha, null when there is none, or "" when the file is there but unreadable. */
+function readBase(file) {
+  if (!file || !fs.existsSync(file)) return null;
+  try {
+    if (isLink(file)) return '';
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | NOFOLLOW);
+    try {
+      const text = fs.readFileSync(fd, 'utf8').trim();
+      return SHA.test(text) ? text : '';
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return '';
+  }
+}
+
+/** Writes the base once (O_EXCL): a later turn never moves it. Prunes the base files of old sessions. */
+function recordBase(file, sha) {
+  try {
+    const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NOFOLLOW, 0o600);
+    try {
+      fs.writeSync(fd, sha);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const dir = path.dirname(file);
+    for (const name of fs.readdirSync(dir).filter((n) => n.endsWith('.base'))) {
+      const other = path.join(dir, name);
+      const stat = fs.lstatSync(other, { throwIfNoEntry: false });
+      if (stat?.isFile() && Date.now() - stat.mtimeMs > BASE_MAX_AGE_MS) fs.rmSync(other, { force: true });
+    }
+  } catch {
+    // Already there (a parallel Stop), or no folder: the next Stop reads or retries.
+  }
+}
+
+/**
+ * The commit the scans compare from, and a problem to report when the recorded one no longer holds: { base, problem }.
+ * The recorded session base when it is still behind HEAD. History rewritten under it: the merge-base of the two, or
+ * with the upstream, and a problem (blocking): never a silent pass. No base yet: the merge-base with the upstream
+ * (covers what the first turn committed), else HEAD, recorded for the next turns. Without the private folder nothing
+ * is recorded and every Stop starts from the upstream or HEAD, as before the session base existed.
+ */
+function sessionBase(sessionId, head) {
+  const file = sessionFile(sessionId, 'base');
+  const upstream = () => mergeBase('HEAD', '@{upstream}');
+  const recorded = readBase(file);
+  if (recorded === null) {
+    const base = upstream() ?? head;
+    if (file) recordBase(file, base);
+    return { base, problem: null };
+  }
+  const known = recorded !== '' && commitOf(recorded) === recorded;
+  if (known && git(['merge-base', '--is-ancestor', recorded, head]).status === 0) return { base: recorded, problem: null };
+  const base = (known && mergeBase(recorded, head)) || upstream() || head;
+  const what = known ? `storia riscritta: la base della sessione (${recorded.slice(0, 12)}) non è più un antenato di HEAD` : 'la base della sessione registrata accanto ai contatori non è un commit di questo repo';
+  const how = base === head ? 'i commit della sessione non sono confrontati' : `il confronto parte da ${base.slice(0, 12)}`;
+  return { base, problem: `Controllo della base: ${what}; ${how}. Il turno resta aperto finché una persona non guarda la storia. ${NOT_YOURS}` };
 }
 
 const LOCAL_SETTINGS = '.claude/settings.local.json';
@@ -162,29 +243,33 @@ function localSettingsSwitches() {
 }
 
 /** Every reason to block, as text for the model; empty when the turn may end. */
-function problems(config, skipCheck) {
+function problems(config, skipCheck, sessionId) {
   const found = [];
-  const changed = changedFiles();
+  const head = commitOf('HEAD');
+  const { base, problem } = head ? sessionBase(sessionId, head) : { base: null, problem: null };
+  if (problem) found.push(problem);
+  const since = base === head ? 'HEAD' : `HEAD o dalla base della sessione (${base?.slice(0, 12)}, commit compresi)`;
+  const changed = base && changedFiles(base);
   if (!changed) {
     // Skipping these checks in silence would let a weakened diff end the turn.
     found.push('git non sa dire cosa è cambiato rispetto a HEAD (il repo non ha ancora un commit, oppure git non risponde): file protetti e indebolimenti non controllati, il turno resta aperto. Se il repo non ha commit, chiedi all\'umano di farne uno.');
   } else {
     const rules = protectionRules(config);
-    const committed = committedFiles(ROOT, timeLeft(DEADLINE, GIT_CAP_MS));
+    const committed = committedFiles(ROOT, timeLeft(DEADLINE, GIT_CAP_MS), base);
     const touched = changed.filter((rel) => {
       const form = canonical(rel);
-      // A new migration is fine; changing one that HEAD already has is not.
+      // A new migration is fine; changing one that the base already has is not.
       return form !== STATUS_FILE && rules.some((r) => globMatch(r.glob, form) && (!r.onlyIfCommitted || !committed || committed.has(form)));
     });
-    if (touched.length > 0) found.push(`File protetti diversi da HEAD:\n${fence(touched.join('\n'), config.output)}\n${NOT_YOURS}`);
+    if (touched.length > 0) found.push(`File protetti diversi da ${since}:\n${fence(touched.join('\n'), config.output)}\n${NOT_YOURS}`);
     const hidden = ignoredProtected(rules);
     if (hidden === null) found.push('git non sa elencare i file ignorati sotto .claude e .githooks: file protetti non controllati, il turno resta aperto.');
     else if (hidden.length > 0) found.push(`File protetti ignorati da git, sotto .claude o .githooks:\n${fence(hidden.join('\n'), config.output)}\n${NOT_YOURS}`);
     const switches = localSettingsSwitches();
     if (switches.length > 0) found.push(`${LOCAL_SETTINGS} spegne gli hook dell'harness, cambia cosa eseguono o non si lascia leggere (${switches.join(', ')}). ${NOT_YOURS}`);
-    const weak = workingTreeFindings(ROOT, DEADLINE);
+    const weak = workingTreeFindings(ROOT, DEADLINE, base);
     if (weak.length > 0) {
-      found.push(`Il diff indebolisce i controlli:\n${fence(weak.map(formatFinding).join('\n'), config.output)}\nTogli il marcatore e correggi il codice o il test. Se non l'hai aggiunto tu: ${NOT_YOURS.toLowerCase()}`);
+      found.push(`Il diff da ${since} indebolisce i controlli:\n${fence(weak.map(formatFinding).join('\n'), config.output)}\nTogli il marcatore e correggi il codice o il test. Se non l'hai aggiunto tu: ${NOT_YOURS.toLowerCase()}`);
     }
   }
   if (skipCheck) return found;
@@ -212,7 +297,7 @@ try {
     console.log(notice);
     say(notice);
   }
-  found ??= problems(config, skipCheck);
+  found ??= problems(config, skipCheck, String(hook.session_id ?? ''));
 } catch (error) {
   // Only a code: an unexpected message may carry an absolute path or a value from the environment.
   found = [`Errore interno nel check allo Stop (${error instanceof SyntaxError ? 'JSON' : error.code ?? error.name}): il check è da considerare ROSSO. Chiedi all'umano di lanciare /agent-harness:verify.`];

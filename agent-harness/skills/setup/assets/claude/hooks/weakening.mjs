@@ -663,14 +663,18 @@ function replaceRefs(root, deadline) {
     reason: 'oggetto sostituito con git replace: git diff e git log a mano mostrano un altro contenuto. Chiedi all\'umano di guardarlo e di toglierlo (git replace -d)' }));
 }
 
-/** Findings in the working tree and the untracked files against HEAD. Throws when git cannot answer by `deadline`. */
-export function workingTreeFindings(root = ROOT, deadline = Infinity) {
+/**
+ * Findings in the working tree and the untracked files against `base`: HEAD, or a commit sha (the Stop's session
+ * base), so that what was committed since then is read too, as one net change. Throws when git cannot answer by
+ * `deadline`.
+ */
+export function workingTreeFindings(root = ROOT, deadline = Infinity, base = 'HEAD') {
   // Without rename detection a test renamed out of the runner's names shows as deleted, and its assertions count.
-  const tracked = readDiff(root, ['--no-renames', 'HEAD'], deadline);
+  const tracked = readDiff(root, ['--no-renames', base], deadline);
   const ignored = ignoredEntries(root, deadline);
   const untracked = untrackedAsDiff(root, deadline, ignored);
   const readImage = (rel, side) => {
-    if (side === 'before') return blob(root, 'HEAD', rel, deadline);
+    if (side === 'before') return blob(root, base, rel, deadline);
     try {
       return fs.readFileSync(path.join(root, rel), 'utf8');
     } catch {
