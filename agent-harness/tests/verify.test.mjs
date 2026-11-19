@@ -258,11 +258,11 @@ describe('verify', { concurrency: 4, timeout: 600_000 }, () => {
     edit(dropped, '.github/CODEOWNERS', (t) => `${t}/.claude/\n`);
     commitAll(dropped);
     assert.match((await expectOnly(dropped, 'S9')).stdout, /\.github\/CODEOWNERS ha regole senza owner.*"\/\.claude\/"/);
-    // GitLab: a section with default owners gives them to the rules under it.
+    // GitHub has no sections: "[Docs] @team" is a rule there, and the ownerless rule under it still drops the owner.
     const section = copy();
-    edit(section, '.github/CODEOWNERS', (t) => `${t}[Docs] @demo-org/writers\n/docs/\n`);
+    edit(section, '.github/CODEOWNERS', (t) => `${t}[Docs] @demo-org/writers\n/.claude/\n`);
     commitAll(section);
-    assert.equal(layers((await verify(section)).stdout).S9, 'PASS');
+    assert.match((await expectOnly(section, 'S9')).stdout, /\.github\/CODEOWNERS ha regole senza owner.*"\/\.claude\/"/);
   });
 
   it('FAIL: .env readable', async () => {
@@ -370,6 +370,13 @@ describe('verify', { concurrency: 4, timeout: 600_000 }, () => {
     commitAll(repo);
     const loose = await verify(repo);
     assert.equal(layers(loose.stdout).S9, 'FAIL', loose.stdout);
+    // L-4 on GitLab: a section with default owners gives them to the rules under it; one without owners does not.
+    edit(repo, 'docs/CODEOWNERS', (t) => `${t}[Docs] @demo-org/writers\n/docs/\n`);
+    commitAll(repo);
+    assert.doesNotMatch((await verify(repo)).stdout, /docs\/CODEOWNERS ha regole senza owner/);
+    edit(repo, 'docs/CODEOWNERS', (t) => `${t}[Other]\n/.claude/\n`);
+    commitAll(repo);
+    assert.match((await verify(repo)).stdout, /docs\/CODEOWNERS ha regole senza owner.*"\/\.claude\/"/);
   });
 
   it('the Stop probe gives up RED without writing to the user\'s give-up log', async () => {

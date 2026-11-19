@@ -365,7 +365,8 @@ function checkCi(root, config) {
       // files included. Every rule names one, or sits in a GitLab section ("[Name] @team") that gives it its owners.
       let sectionOwned = false;
       const unowned = rules.map((l) => l.trim()).filter((l) => {
-        const section = l.match(/^\^?\[[^\]]*\](?:\[\d+\])?(.*)$/);
+        // Sections exist only on GitLab: GitHub reads "[Docs] @team" as a rule, and a rule under it keeps no owner.
+        const section = platform === 'gitlab' && l.match(/^\^?\[[^\]]*\](?:\[\d+\])?(.*)$/);
         if (section) sectionOwned = section[1].trim().split(/\s+/).some(isOwner);
         return l !== '' && !section && !sectionOwned && !l.split(/\s+/).slice(1).some(isOwner);
       });
