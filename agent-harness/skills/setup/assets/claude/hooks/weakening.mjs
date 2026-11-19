@@ -31,7 +31,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { KEY_NAMES, PY_SHADOW_GLOBS, ROOT, STATUS_FILE, UNTRACKED, canonical, gitScanConfig, globMatch, isEnvSecret, isKeyFile, loadConfig, protectionRules, readDiff, runProgram, sanitize, timeLeft } from './lib.mjs';
+import { GREP_SECRET_EXCLUDES, KEY_NAMES, PY_SHADOW_GLOBS, ROOT, STATUS_FILE, UNTRACKED, canonical, expandBraces, gitScanConfig, globMatch, isEnvSecret, isKeyFile, loadConfig, protectionRules, readDiff, runProgram, sanitize, timeLeft } from './lib.mjs';
 
 // Harness files name the very markers they look for, and prose (an audit report, the harness log) may quote them:
 // neither is scanned.
@@ -599,21 +599,27 @@ export function baseFindings(base, root = ROOT) {
 }
 
 const REVIEW_MAX_LINES = 3000;
+// The diff goes to a model: .env files and private keys stay out of it, at any depth, the three templates stay in.
+// The same globs that keep them out of a Grep, as git exclude pathspecs.
+// git pathspecs have no braces: the key backup alternatives are written out one by one. Each name also as a folder
+// (conf/.env/creds), which the read guard denies too.
+const NO_SECRETS = GREP_SECRET_EXCLUDES.flatMap((g) => expandBraces(g.slice(1), { left: 1000 }))
+  .flatMap((g) => [`:(exclude,glob)**/${g}`, `:(exclude,glob)**/${g}/**`]);
 
 /**
  * The diff from the merge-base of `base` to HEAD as /adversarial-review hands it to the reviewer: with context, and
- * with the same guards as the scans (no external diff, no textconv, fixed prefixes, --text). Over REVIEW_MAX_LINES,
+ * with the same guards as the scans (no external diff, no textconv, fixed prefixes, --text), and without secrets. Over REVIEW_MAX_LINES,
  * or past the buffer, only the list of files. The command pre-approves this script instead of `git diff`, whose
  * --output option writes any file. Throws when git cannot answer.
  */
 export function reviewDiff(base, root = ROOT) {
   const sha = mergeBase(base, 'HEAD', root);
   const flags = ['--no-color', '--no-ext-diff', '--no-textconv', '--text', '--src-prefix=a/', '--dst-prefix=b/'];
-  const full = git(root, ['diff', ...flags, sha, 'HEAD']);
+  const full = git(root, ['diff', ...flags, sha, 'HEAD', '--', ...NO_SECRETS]);
   if (full.status !== 0 && full.code !== 'ENOBUFS') throw new Error('git diff failed');
   const lines = full.status === 0 ? full.output.split('\n').length : Infinity;
   if (lines <= REVIEW_MAX_LINES) return sanitize(full.output);
-  const stat = git(root, ['diff', '--stat=200', ...flags, sha, 'HEAD']);
+  const stat = git(root, ['diff', '--stat=200', ...flags, sha, 'HEAD', '--', ...NO_SECRETS]);
   if (stat.status !== 0) throw new Error('git diff failed');
   return sanitize(`weakening: il diff supera le ${REVIEW_MAX_LINES} righe, qui solo l'elenco dei file. I file di test e di configurazione vanno letti per intero.\n${stat.output}`);
 }

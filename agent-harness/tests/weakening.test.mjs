@@ -362,6 +362,23 @@ test('weakening --print-diff: a ref that looks like an option is refused and wri
   }
 });
 
+// The diff goes to a model: a secret committed on the branch must not travel with it. The templates stay readable.
+test('weakening --print-diff: .env files and private keys are left out, .env.example is kept', (t) => {
+  const repo = makeRepo(t);
+  git(repo, 'branch', '-f', 'base-branch');
+  const secrets = { 'certs/server.key.bak': 'TOKEN_G', 'conf/.env/creds': 'TOKEN_H', '.env.local': 'TOKEN_A', 'config/.ENV.prod': 'TOKEN_B', '.envrc': 'TOKEN_C', 'certs/server.pem': 'TOKEN_D', 'id_rsa': 'TOKEN_E', 'keys/app.KEY': 'TOKEN_F' };
+  for (const [rel, value] of Object.entries(secrets)) write(repo, rel, `${value}\n`);
+  write(repo, '.env.example', 'EXAMPLE_OK\n');
+  write(repo, 'src/app.ts', 'export const x = 2;\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'secrets');
+  const r = printDiff(repo, 'base-branch');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /EXAMPLE_OK/);
+  assert.match(r.stdout, /export const x = 2/);
+  for (const [rel, value] of Object.entries(secrets)) assert.ok(!r.stdout.includes(value), `${rel} reached the reviewer`);
+});
+
 test('weakening --print-diff: over 3000 lines only the list of files, and it says so', (t) => {
   const repo = makeRepo(t);
   git(repo, 'branch', '-f', 'base-branch');
