@@ -510,6 +510,14 @@ test('stop: an ignored settings.local.json blocks only when it switches the hook
     assert.match(r.stderr, new RegExp(`settings\\.local\\.json[\\s\\S]*${shown.replace('.', '\\.')}`));
     assert.ok(!r.stderr.includes('/tmp/fake') && !r.stderr.includes('--require'), 'values are not echoed');
   }
+  // L-1: NODE_TEST_CONTEXT makes "node --test" report to a parent that is not there; PYTHONUSERBASE moves the user
+  // site, which the check's Python steps (run without -I) import from.
+  for (const name of ['NODE_TEST_CONTEXT', 'PYTHONUSERBASE']) {
+    local({ env: { [name]: 'x' } });
+    const r = stop(repo);
+    assert.equal(r.status, 2, name);
+    assert.match(r.stderr, new RegExp(`env\\.${name}`));
+  }
   // A file the hook cannot read cannot be judged: it blocks instead of passing.
   for (const [text, why] of [['{ "disableAllHooks": true, ', /non è JSON valido/], [`{"permissions":{"allow":[${'"Bash(x)",'.repeat(120_000)}"Bash(y)"]}}`, /oltre 1 MiB/]]) {
     write(repo, '.claude/settings.local.json', text);
