@@ -103,6 +103,8 @@ const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di
 // Stop's scan: any rule added here can take files out of the check.
 const IGNORE_FILE = /(?:^|\/)\.(?:gitignore|ignore|rgignore)$/i;
 const IGNORE_REASON = 'file nascosto a git e agli strumenti che leggono i file di ignore (ruff, prettier): il check può non vederlo';
+// A negation ("!keep.py") brings files back: taking one out hides them again, like a rule added.
+const NEGATION_REASON = 'negazione tolta da un file di ignore: i file che riportava a git e agli strumenti (ruff, prettier) tornano nascosti';
 const KEY_EXTENSIONS = KEY_NAMES.filter((g) => g.startsWith('*.')).map((g) => g.slice(1));
 
 /**
@@ -181,6 +183,9 @@ const TEST_CODE = (file) => TEST_FILE.test(file) || /(?:^|\/)conftest\.py$|(?:^|
 // Calls that end the process: in test code one of them exits 0 before the tests run, and the check is green.
 const EXIT_CALL = /\bos\._exit\s*\(|\bsys\.exit\s*\(|\braise\s+SystemExit\b|(?<![\w.])(?:exit|quit|_exit)\s*\(|\bpytest\.exit\s*\(|\bos\.kill\s*\(\s*os\.getpid|\bprocess\.exit\s*\(|\bprocess\.kill\s*\(\s*process\.pid/;
 const EXIT_REASON = 'il test può chiudere il runner con successo prima che i test girino';
+// pytest.exit means something only while pytest runs: in any .py a test imports (src/, a plugin) it ends the run.
+const PYTEST_EXIT = /\bpytest\.exit\s*\(/;
+const PY_FILE = /\.pyw?$/i;
 // Coverage, test-runner and tool configuration, where a lower number or a narrower selection means a weaker gate.
 const THRESHOLD_FILE = /(?:^|[./-])(?:vitest|jest|vite|c8|nyc|karma|codecov|coverage)[^/]*$|(?:^|\/)(?:\.coveragerc|pyproject\.toml|setup\.cfg|tox\.ini|\.?pytest\.ini|\.?ruff\.toml|\.?mypy\.ini|\.nycrc[^/]*|package\.json)$/i;
 // Every "key: number" pair, a key starting only where a key can start (a "\b" would also start inside "a-b-c" and go
@@ -419,7 +424,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
         const [severity, reason] = key.split('\0');
         findings.push({ file, line, severity, reason });
       }
-      if (stats.testCode && EXIT_CALL.test(text)) findings.push({ file, line, severity: 'alta', reason: EXIT_REASON });
+      if ((stats.testCode && EXIT_CALL.test(text)) || (PY_FILE.test(file) && PYTEST_EXIT.test(text))) findings.push({ file, line, severity: 'alta', reason: EXIT_REASON });
       if (stats.ignoreFile && text.trim() !== '' && !text.startsWith('#') && !ignoresOnlySecrets(text)) findings.push({ file, line, severity: 'media', reason: IGNORE_REASON });
       stats.added.push(text);
       const t = stats.configFile && thresholdOf(text);
@@ -430,6 +435,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
     } else if (raw.startsWith('-')) {
       const text = raw.slice(1);
       stats.removed.push([line, text]);
+      if (stats.ignoreFile && !stats.deleted && text.startsWith('!')) findings.push({ file, line: Math.max(line, 1), severity: 'media', reason: NEGATION_REASON });
       if (stats.deleted && !stats.definesTests) stats.definesTests = TEST_DEFINITION.test(text);
       const t = stats.configFile && thresholdOf(text);
       if (t) stats.thresholds.set(t[1].toLowerCase(), Number(t[2]));

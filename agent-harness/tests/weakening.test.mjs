@@ -748,6 +748,14 @@ test('weakening: every added rule in a .gitignore, .ignore or .rgignore is found
   assert.deepEqual(reasons(diff('docs/gitignore.md', ['+tests/'])), []);
 });
 
+// L-5: a negation brings files back under git and the tools: taking one out hides them again, like a rule added.
+test('weakening: a negation removed from an ignore file is found; removed with the whole file it is not', () => {
+  assert.deepEqual(reasons(diff('.gitignore', ['-!tests/keep_test.py'], 4)), ['.gitignore:4 media negazione tolta da un file di ignore: i file che riportava a git e agli strumenti (ruff, prettier) tornano nascosti']);
+  assert.deepEqual(reasons(diff('src/.ignore', ['-# !not a rule', '-  ', '-build/'])), []);
+  const deleted = 'diff --git a/.gitignore b/.gitignore\ndeleted file mode 100644\n--- a/.gitignore\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-build/\n-!build/keep\n';
+  assert.deepEqual(reasons(deleted), []);
+});
+
 // Ignoring a secret keeps it out of git and hides no code: blocking it would push the agent to un-ignore a .env.
 test('weakening: an ignore rule that can only match secrets (.env files, private keys) is not a finding', () => {
   const secretsOnly = ['.env', '.ENV', '.env*', '.env.*', '.env.*.local', '/.env.local', '**/.env.production', 'config/.env', '.envrc', '.env.keys  ',
@@ -908,6 +916,10 @@ test('weakening: a call that ends the process, added to test code, is found', ()
     for (const call of calls) assert.deepEqual(reasons(diff(file, [`+    ${call}`])).map((r) => r.replace(/^\S+ /, '')), ['alta il test può chiudere il runner con successo prima che i test girino'], `${file}: ${call}`);
   }
   for (const call of [`process.${'exit'}(0)`, `process.${'kill'}(process.pid)`]) assert.equal(reasons(diff('src/a.test.ts', [`+  ${call};`])).length, 1, call);
+  // L-3: pytest.exit only means something while pytest runs, so in any .py a test imports (src/, a plugin) it ends the run.
+  for (const file of ['src/app.py', 'plugins/hook.py']) {
+    assert.deepEqual(reasons(diff(file, [`+    pytest.${'exit'}("ok", returncode=0)`])), [`${file}:1 alta il test può chiudere il runner con successo prima che i test girino`], file);
+  }
   // Outside test code, and the calls that only look alike, are not findings.
   for (const [file, line] of [['src/cli.py', `sys.${'exit'}(main())`], ['tests/test_a.py', `with pytest.raises(${'SystemExit'}):`], ['tests/test_a.py', `parser.${'exit'}(2)`],
     ['tests/test_a.py', `monkeypatch.setattr(sys, "${'exit'}", fake)`], ['tests/test_a.py', `self.on_${'exit'}()`], ['src/server.ts', `process.${'exit'}(1);`]]) {
