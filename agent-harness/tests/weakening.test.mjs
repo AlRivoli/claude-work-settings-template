@@ -944,7 +944,7 @@ test('weakening: no rule is slow on a long adversarial line, in any kind of file
   const lines = {
     'pytest words': 'pytest '.repeat(n / 7), 'chained calls': 'it.a'.repeat(n / 4), options: ' -x'.repeat(n / 3), quotes: '"'.repeat(n),
     'trailing spaces': `x${' '.repeat(n)}x`, 'spaces then text': `${' '.repeat(n)}x`, words: 'a'.repeat(n), 'exit calls': ' os._exitx'.repeat(n / 10),
-    thresholds: 'threshold'.repeat(n / 9), dots: '.'.repeat(n), 'equals': 'a='.repeat(n / 2),
+    thresholds: 'threshold'.repeat(n / 9), dots: '.'.repeat(n), 'equals': 'a='.repeat(n / 2), ignores: 'ignore'.repeat(n / 6),
   };
   for (const file of ['src/a.test.ts', 'tests/test_a.py', 'pyproject.toml', 'vitest.config.ts', 'package.json', '.gitignore', 'src/a.py']) {
     for (const [kind, text] of Object.entries(lines)) {
@@ -954,6 +954,57 @@ test('weakening: no rule is slow on a long adversarial line, in any kind of file
       assert.ok(ms < 1000, `${file}, ${kind}: ${Math.round(ms)} ms`);
     }
   }
+});
+
+// M-A: a chain of test modifiers ("it.it.it."), a test definition ("it . it . ") and an assert import that never
+// closes ("import {import {", "{ a{ a") made the scan quadratic: 64 KiB took seconds, 224 KiB a minute, past the
+// Stop's timeout. Timed on single long lines, on many lines just under the long-line limit, and on whole file images,
+// which the assert imports are read from.
+const timed = (label, run) => {
+  const started = process.hrtime.bigint();
+  run();
+  const ms = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(ms < 1000, `${label}: ${Math.round(ms)} ms`);
+};
+const deletedDiff = (file, lines) => `diff --git a/${file} b/${file}\ndeleted file mode 100644\n--- a/${file}\n+++ /dev/null\n@@ -1,${lines.length} +0,0 @@\n${lines.map((l) => `-${l}`).join('\n')}\n`;
+const ADVERSARIAL = { 'it.': 'it.', 'it . ': 'it . ', 'import {': 'import {', '{ a': '{ a', 'import a, {': 'import a, {', 'describe.': 'describe.' };
+
+test('weakening: the test-chain rules and the assert imports stay linear on adversarial input', () => {
+  for (const [kind, unit] of Object.entries(ADVERSARIAL)) {
+    const long = unit.repeat(Math.ceil((64 * 1024) / unit.length));
+    const near = Array.from({ length: 256 }, () => unit.repeat(Math.floor(4000 / unit.length)));
+    for (const file of ['src/a.test.ts', 'tests/test_a.py', 'src/helper.js']) {
+      timed(`${file}, ${kind}, one 64 KiB line added`, () => scanDiff(diff(file, [`+${long}`])));
+      timed(`${file}, ${kind}, one 64 KiB line removed`, () => scanDiff(diff(file, [`-${long}`])));
+      timed(`${file}, ${kind}, 64 KiB line in a deleted file`, () => scanDiff(deletedDiff(file, [long])));
+      timed(`${file}, ${kind}, 256 lines of 4000 characters`, () => scanDiff(diff(file, near.map((l) => `+${l}`))));
+      timed(`${file}, ${kind}, 256 lines of 4000 characters in a deleted file`, () => scanDiff(deletedDiff(file, near)));
+    }
+    const image = unit.repeat(Math.ceil((1024 * 1024) / unit.length));
+    timed(`${kind}, 1 MiB file images`, () => scanImages(diff('src/a.test.ts', ['+x']), { before: image, after: image }));
+  }
+});
+
+test('weakening: a line too long to scan is a finding when it could hide a skipped test; other long lines are not', () => {
+  const tooLong = 'alta riga troppo lunga per la scansione (oltre 4 KiB): può nascondere un test saltato, va guardata da una persona';
+  assert.deepEqual(reasons(diff('src/a.test.ts', [`+${'x'.repeat(5000)}; ${'it'}.only('a', () => {});`])), [`src/a.test.ts:1 ${tooLong}`]);
+  assert.deepEqual(reasons(diff('dist/app.min.js', [`+${'a=1;'.repeat(2000)}`])), [], 'a long line with nothing to hide');
+  assert.deepEqual(reasons(diff('src/a.test.ts', [`+${'x'.repeat(4000)}`, `+${'it'}.only('a', () => {});`])).map((r) => r.split(' ')[0]), ['src/a.test.ts:2'], 'short lines are still read');
+  // The modifier chain keeps its meaning: any modifier before the one that counts, spaces around the dots, whole words.
+  for (const line of [`${'it'}.concurrent.skip('a')`, `${'describe'} . sequential . only('a')`, `${'test'}.skipIf(x)('a')`, `${'bench'}.todo('a')`]) {
+    assert.equal(reasons(diff('src/a.test.ts', [`+${line}`])).length, 1, line);
+  }
+  for (const line of ["it.skipper('a')", "items.skip('a')", "fit.x('a')", "test.onlyOnce('a')"]) assert.deepEqual(reasons(diff('src/a.test.ts', [`+${line}`])), [], line);
+  // A deleted file whose only test definition sits on a line too long to read counts as a test file: fail closed.
+  assert.deepEqual(reasons(deletedDiff('src/helper.js', [`${'x'.repeat(5000)}; ${'it'}('a', () => {});`, 'assert.ok(true);'])), ['src/helper.js:1 alta asserzioni tolte (1)']);
+  assert.deepEqual(reasons(deletedDiff('src/helper.js', ["describe.each([1])('a', () => {", 'assert.ok(true);'])), ['src/helper.js:1 alta asserzioni tolte (1)']);
+  assert.deepEqual(reasons(deletedDiff('src/helper.js', ['const re = /x/; re.test(s);', 'assert.ok(true);'])), []);
+});
+
+// The Stop has a budget: a scan that runs out of it ends with a blocking finding, before Claude Code kills the hook.
+test('weakening: a scan past its deadline stops with a finding instead of running on', () => {
+  const found = scanDiff(diff('src/a.ts', ['+const x = 1;']), { deadline: Date.now() - 1 });
+  assert.deepEqual(found.map((f) => `${f.severity} ${f.reason}`), ['alta tempo scaduto durante la scansione: il resto del diff non è stato letto, va guardato da una persona']);
 });
 
 // ------------------------------------------------------------------------------- files too large for one diff

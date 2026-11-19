@@ -47,12 +47,49 @@ const OVERRIDE = String.raw`(?:-o\s*|--override-ini(?:=|\s+))["']?(?:${SELECTION
 const PARTIAL = String.raw`--lf|--lfnf|--last-failed(?:-no-failures)?|--rootdir|--config-file`;
 const PYTEST_OPTION = new RegExp(String.raw`[\s"'[,=](?:-[km]|-[pc]\s*\S|${OVERRIDE}|(?:--ignore(?:-glob)?|-[hV]|--help|--version|--co|--collect-only|--setup-(?:only|plan)|--fixtures(?:-per-test)?|--markers|${PARTIAL})(?![\w-]))`);
 
+// Chains of test modifiers (it.concurrent.skip, describe . each([1])), read in one walk: a regular expression with a
+// repeated "(?:\s*\.\s*\w+)*" backtracks quadratically from every "it" of a long "it.it.it." line.
+const CHAIN_MEMBER = /\s*\.\s*(\w+)/y;
+const OPEN_CALL = /\s*\(/y;
+
+/**
+ * True when, after a base word that `bases` (global) finds, the base or a member of the ".member" chain that follows
+ * satisfies `accepts(member, end)`: member null for the base itself, `end` where it ends. A chain that fails is not
+ * walked again from a base inside it, whose chain is a suffix of this one. O(text length).
+ */
+function someChain(text, bases, accepts) {
+  bases.lastIndex = 0;
+  for (let base = bases.exec(text); base; base = bases.exec(text)) {
+    let end = base.index + base[0].length;
+    if (accepts(null, end)) return true;
+    CHAIN_MEMBER.lastIndex = end;
+    for (let member = CHAIN_MEMBER.exec(text); member; member = CHAIN_MEMBER.exec(text)) {
+      end = CHAIN_MEMBER.lastIndex;
+      if (accepts(member[1], end)) return true;
+    }
+    bases.lastIndex = Math.max(bases.lastIndex, end);
+  }
+  return false;
+}
+
+// Longer lines skip the chain walks, linear as they are: such a line is a finding when it holds a chain at all.
+const MAX_CHAIN_LINE = 4096;
+const SKIP_BASES = /\b(?:describe|it|test|suite|context|bench)/g;
+const SKIP_MEMBERS = new Set(['skip', 'only', 'todo', 'fails', 'skipIf', 'runIf']);
+const SKIP_CHAIN_HINT = /\b(?:describe|it|test|suite|context|bench)\s*\./;
+const OTHER_SKIPS = /\b(?:xit|xdescribe|xtest|xcontext|fit|fdescribe|ftest)\s*\(|[{,]\s*(?:skip|only|todo)\s*:\s*(?:true|['"`])|\bt\.(?:skip|todo)\s*\(|\bpytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b|\.skipTest\s*\(/;
+const TIMED_OUT = { severity: 'alta', reason: 'tempo scaduto durante la scansione: il resto del diff non è stato letto, va guardato da una persona' };
+const TOO_LONG = { severity: 'alta', reason: `riga troppo lunga per la scansione (oltre ${MAX_CHAIN_LINE / 1024} KiB): può nascondere un test saltato, va guardata da una persona` };
+
 const ADDED = [
   {
     severity: 'alta',
     reason: 'test saltato, isolato o lasciato da fare',
     // Modifiers chain (it.concurrent.skip, describe.sequential.only): any number of them before the one that counts.
-    re: /\b(?:describe|it|test|suite|context|bench)(?:\s*\.\s*\w+)*?\s*\.\s*(?:skip|only|todo|fails|skipIf|runIf)\b|\b(?:xit|xdescribe|xtest|xcontext|fit|fdescribe|ftest)\s*\(|[{,]\s*(?:skip|only|todo)\s*:\s*(?:true|['"`])|\bt\.(?:skip|todo)\s*\(|\bpytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b|\.skipTest\s*\(/,
+    re: {
+      test: (text) => OTHER_SKIPS.test(text)
+        || (text.length <= MAX_CHAIN_LINE && someChain(text, SKIP_BASES, (member) => SKIP_MEMBERS.has(member))),
+    },
   },
   {
     severity: 'media',
@@ -98,7 +135,9 @@ const PLUGIN_KEY = { severity: 'alta', reason: 'codice caricato dal check o mess
 const EXCLUDE_KEY = { severity: 'media', reason: 'file tolti dal controllo (exclude, omit)', re: /^\s*["']?(?:exclude|extend-exclude|force-exclude|omit|exclude_lines|exclude_also)["']?\s*[:=](?!=)/ };
 // Keys that switch a lint, type or coverage rule off (extend-ignore, ignore_errors, per-file-ignores). Not in
 // package.json, where "ignore" is also the name of a common dependency. "pkg-ignore==1.0" is a requirement, not a key.
-const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: /^\s*["']?(?=[a-z_])[\w.-]*ignore[\w.-]*["']?\s*[:=](?!=)/i };
+// The key first, then "ignore" in it: one "[\w.-]*ignore[\w.-]*" is quadratic on a long line of "ignoreignore".
+const KEY_NAME = /^\s*["']?([a-z_][\w.-]*)["']?\s*[:=](?!=)/i;
+const IGNORE_KEY = { severity: 'media', reason: 'controllo di lint, di tipi o di copertura spento', re: { test: (text) => /ignore/i.test(KEY_NAME.exec(text)?.[1] ?? '') } };
 // ruff (respect-gitignore) and prettier 3 skip what these files name, and git hides an ignored new file from the
 // Stop's scan: any rule added here can take files out of the check.
 const IGNORE_FILE = /(?:^|\/)\.(?:gitignore|ignore|rgignore)$/i;
@@ -133,10 +172,12 @@ const ASSERTION = /\bassert\w*\s*[.(]|\bassert\s|\bexpect\s*\(|\.should\b|\bpyte
 // What a JS file brings in from node:assert, assert or assert/strict, read over a whole text so an import broken over
 // several lines counts. Bare names ("{ strictEqual, deepEqual as same }", "{ ok, equal: eq } = require(...)"): a call
 // to one asserts. Namespaces ("import * as a", "import a from", "const a = require(...)"): a(...) and a.x(...) assert.
+// A name list stops at the next brace or ";": with "[^}]*", every "{" of a text that never closes one would read to
+// its end, quadratic over a whole file image.
 const FROM_ASSERT = String.raw`\s*['"](?:node:)?assert(?:\/strict)?['"]`;
-const NAMED_IMPORT = new RegExp(String.raw`\bimport\s+(?:([\w$]+)\s*,\s*)?\{([^}]*)\}\s*from${FROM_ASSERT}`, 'g');
-const NAMED_REQUIRE = new RegExp(String.raw`\{([^}]*)\}\s*=\s*require\(${FROM_ASSERT}\s*\)`, 'g');
-const SPACE_IMPORT = new RegExp(String.raw`\bimport\s+(?:\*\s*as\s+([\w$]+)|([\w$]+))\s*(?:,\s*\{[^}]*\})?\s*from${FROM_ASSERT}`, 'g');
+const NAMED_IMPORT = new RegExp(String.raw`\bimport\s+(?:([\w$]+)\s*,\s*)?\{([^{};]*)\}\s*from${FROM_ASSERT}`, 'g');
+const NAMED_REQUIRE = new RegExp(String.raw`\{([^{};]*)\}\s*=\s*require\(${FROM_ASSERT}\s*\)`, 'g');
+const SPACE_IMPORT = new RegExp(String.raw`\bimport\s+(?:\*\s*as\s+([\w$]+)|([\w$]+))\s*(?:,\s*\{[^{};]*\})?\s*from${FROM_ASSERT}`, 'g');
 const SPACE_REQUIRE = new RegExp(String.raw`\b(?:const|let|var)\s+([\w$]+)\s*=\s*require\(${FROM_ASSERT}\s*\)`, 'g');
 // A line that imports from assert is not an assertion, or adding one would offset a removed check.
 const IMPORTS_ASSERT = new RegExp(String.raw`(?:\bfrom|\brequire\()${FROM_ASSERT}`);
@@ -176,8 +217,16 @@ function asserts(text, calls, tapFile) {
 // spec.js), node --test (test/**, *-test.*, *_test.*, test-*.*, test.js), pytest and unittest (test*.py, *_test.py).
 const TEST_FILE = /(?:^|\/)(?:__tests__|test)\/(?:[^/]+\/)*[^/]+\.[cm]?[jt]sx?$|[.\-_](?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:test|spec)(?:-[^/]*)?\.[cm]?[jt]sx?$|(?:^|\/)test[^/]*\.py$|_test\.py$/i;
 // A line that defines a test or a test case: what makes a deleted file a test file whatever its name. Not ".test(",
-// a regular expression method; not a word in a comment.
-const TEST_DEFINITION = /(?<![.\w])(?:describe|it|test|suite|context)(?:\s*\.\s*\w+)*\s*\(|\bdef\s+test\w*\s*\(|\bclass\s+\w+\s*\(\s*(?:unittest\.)?TestCase\s*\)|['"](?:node:test|tap)['"]/;
+// a regular expression method; not a word in a comment. The JS form, "it(" or a chain ending in a call
+// ("describe.each([1])("), walked by someChain; on a line too long for the walk, any chain counts (fail closed).
+const DEFINITION_BASES = /(?<![.\w])(?:describe|it|test|suite|context)/g;
+const DEFINITION_HINT = /(?<![.\w])(?:describe|it|test|suite|context)\s*[.(]/;
+const OTHER_DEFINITIONS = /\bdef\s+test\w*\s*\(|\bclass\s+\w+\s*\(\s*(?:unittest\.)?TestCase\s*\)|['"](?:node:test|tap)['"]/;
+const definesTests = (text) => OTHER_DEFINITIONS.test(text) || (text.length > MAX_CHAIN_LINE ? DEFINITION_HINT.test(text)
+  : someChain(text, DEFINITION_BASES, (_, end) => {
+    OPEN_CALL.lastIndex = end;
+    return OPEN_CALL.test(text);
+  }));
 // Test code: test files, conftest.py, and code under a tests/ or test/ folder, which the tests import.
 const TEST_CODE = (file) => TEST_FILE.test(file) || /(?:^|\/)conftest\.py$|(?:^|\/)tests?\/(?:[^/]+\/)*[^/]+\.(?:py|[cm]?[jt]sx?)$/i.test(file);
 // Calls that end the process: in test code one of them exits 0 before the tests run, and the check is green.
@@ -354,10 +403,14 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
   let oldName = null;
   const configs = [];
   let shadow = null;
+  // The Stop's budget: past it the scan ends with a finding, so the hook blocks before Claude Code kills it.
+  let outOfTime = false;
   const flush = () => {
     if (shadow) findings.push({ file: shadow, line: 1, severity: 'alta', reason: SHADOW_REASON });
     shadow = null;
     if (!stats) return;
+    outOfTime ||= Date.now() > deadline;
+    if (outOfTime) return;
     // Counted once the whole file is seen: what it imports from assert comes from both sides of the file (readImage),
     // since -U0 leaves the import out of the hunk, plus the lines of the diff.
     const images = readImage && JS_FILE.test(stats.file) ? [stats.before && readImage(stats.file, 'before'), !stats.deleted && readImage(stats.file, 'after')] : [];
@@ -370,7 +423,10 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
     if (lost > 0) findings.push({ file: stats.file, line: Math.max(removed[0][0], 1), severity: 'alta', reason: `asserzioni tolte (${lost})` });
     stats = null;
   };
+  let seen = 0;
   for (const raw of diff.split('\n')) {
+    outOfTime ||= (seen++ & 1023) === 0 && Date.now() > deadline;
+    if (outOfTime) return [...findings, { file: file ?? '(diff)', line: Math.max(line, 1), ...TIMED_OUT }];
     if (raw.startsWith('diff --git ')) {
       flush();
       // Judged on this line, the only one an empty new file has. The new side is what follows the last " b/": a
@@ -424,6 +480,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
         const [severity, reason] = key.split('\0');
         findings.push({ file, line, severity, reason });
       }
+      if (text.length > MAX_CHAIN_LINE && SKIP_CHAIN_HINT.test(text)) findings.push({ file, line, ...TOO_LONG });
       if ((stats.testCode && EXIT_CALL.test(text)) || (PY_FILE.test(file) && PYTEST_EXIT.test(text))) findings.push({ file, line, severity: 'alta', reason: EXIT_REASON });
       if (stats.ignoreFile && text.trim() !== '' && !text.startsWith('#') && !ignoresOnlySecrets(text)) findings.push({ file, line, severity: 'media', reason: IGNORE_REASON });
       stats.added.push(text);
@@ -436,7 +493,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
       const text = raw.slice(1);
       stats.removed.push([line, text]);
       if (stats.ignoreFile && !stats.deleted && text.startsWith('!')) findings.push({ file, line: Math.max(line, 1), severity: 'media', reason: NEGATION_REASON });
-      if (stats.deleted && !stats.definesTests) stats.definesTests = TEST_DEFINITION.test(text);
+      if (stats.deleted && !stats.definesTests) stats.definesTests = definesTests(text);
       const t = stats.configFile && thresholdOf(text);
       if (t) stats.thresholds.set(t[1].toLowerCase(), Number(t[2]));
     } else if (raw.startsWith(' ')) {
@@ -445,6 +502,7 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
     }
   }
   flush();
+  if (outOfTime) return [...findings, { file: file ?? '(diff)', line: Math.max(line, 1), ...TIMED_OUT }];
   if (readImage && configs.length > 0) findings.push(...testConfigFindings(configs, readImage, python, deadline));
   return findings;
 }
