@@ -355,6 +355,10 @@ function checkCi(root, config) {
     const rules = rel ? (readText(root, rel) ?? '').split('\n').filter((l) => !/^\s*#/.test(l)) : [];
     if (!rel) fail(9, `manca CODEOWNERS (${ownersPlaces[platform].join(', ')}): senza, nessuno approva i cambi ai file protetti. /agent-harness:setup 9, poi metti un owner vero`);
     else if (rules.some((l) => /@OWNER\b/.test(l))) fail(9, `${rel} ha ancora il segnaposto @OWNER: sostituiscilo con una persona o un team`);
+    // A rule is a pattern followed by owners (@user, @org/team or an e-mail): a pattern alone names nobody.
+    else if (!rules.some((l) => l.trim().split(/\s+/).slice(1).some((o) => /^@\S|^[^@\s]+@[^@\s]+$/.test(o)))) {
+      fail(9, `${rel} non assegna nessun owner: ogni regola vuole una persona o un team dopo il percorso`);
+    }
   }
 
   if (gitlab !== null) {
@@ -390,14 +394,60 @@ const OWNED_FILES = [
   ['.claude/commands/adversarial-review.md', 'claude/commands/adversarial-review.md', [10]],
 ];
 
-/** Every harness-owned file present in the repo is the plugin's, apart from line endings and a BOM. */
-function checkOwnedCopies(root) {
-  const digest = (text) => crypto.createHash('sha256').update(text.replace(/^﻿/, '').replace(/\r\n/g, '\n')).digest('hex');
-  for (const [rel, asset, layers] of OWNED_FILES) {
-    const installed = readText(root, rel);
-    if (installed === null) continue; // a missing file is reported by the layer that needs it
+const MAX_OWNED_BYTES = 64 * 1024 * 1024;
+
+/**
+ * The steps of a generated check, cut out of its text so the rest can be compared with the plugin's template, or
+ * { problem } when they are not plain data: the steps are code in check.mjs and check.py, and code there would run
+ * with the check. Null when the check is not one setup generates.
+ */
+function checkSteps(rel, text) {
+  const shapes = {
+    'scripts/check.mjs': [/\/\* @steps \*\/ (\[[\s\S]*?\]);/, '/* @steps */ [];', (s) => s !== null && typeof s === 'object' && !Array.isArray(s)
+      && Object.keys(s).every((k) => k === 'name' || k === 'argv') && typeof s.name === 'string' && Array.isArray(s.argv) && s.argv.every((a) => typeof a === 'string')],
+    'scripts/check.py': [/^STEPS = (\[(?:  # @steps\n[\s\S]*?^\]|\]  # @steps))$/m, 'STEPS = []  # @steps', (s) => Array.isArray(s) && s.length === 2
+      && typeof s[0] === 'string' && Array.isArray(s[1]) && s[1].every((a) => typeof a === 'string')],
+  };
+  if (!shapes[rel]) return null;
+  const [where, empty, isStep] = shapes[rel];
+  const m = text.match(where);
+  if (!m) return { problem: `${rel}: non trovo i passi del check (@steps)` };
+  let steps;
+  try {
+    steps = JSON.parse(m[1].replace(/  # @steps\n/, '\n').replace(/  # @steps$/, '').replace(/,\s*\]$/, ']'));
+  } catch {
+    steps = null;
+  }
+  if (!Array.isArray(steps) || !steps.every(isStep)) return { problem: `${rel}: i passi del check non sono solo dati (nome e argv), e il codice lì gira con il check` };
+  return { text: text.replace(m[0], empty) };
+}
+
+/**
+ * Every harness-owned file present in the repo is the plugin's, apart from line endings and a BOM, whatever its
+ * size; so is the generated check file, apart from its steps. A link or a folder in place of one is a FAIL.
+ */
+function checkOwnedCopies(root, config) {
+  const normal = (text) => text.replace(/^﻿/, '').replace(/\r\n/g, '\n');
+  const digest = (text) => crypto.createHash('sha256').update(normal(text)).digest('hex');
+  const owned = [...OWNED_FILES];
+  if (config && ['scripts/check.mjs', 'scripts/check.py'].includes(config.check.file)) owned.push([config.check.file, config.check.file, [3]]);
+  for (const [rel, asset, layers] of owned) {
+    const stat = fs.lstatSync(path.join(root, ...rel.split('/')), { throwIfNoEntry: false });
+    if (!stat) continue; // a missing file is reported by the layer that needs it
+    const redo = `rilancia /agent-harness:setup ${layers[0]}`;
+    if (!stat.isFile() || stat.size > MAX_OWNED_BYTES) {
+      for (const n of layers) fail(n, `${rel} non è un file regolare di dimensione normale: gli hook non lo possono confrontare con il plugin. ${redo}`);
+      continue;
+    }
+    let installed = normal(fs.readFileSync(path.join(root, ...rel.split('/')), 'utf8'));
+    const steps = checkSteps(rel, installed);
+    if (steps?.problem) {
+      for (const n of layers) fail(n, steps.problem);
+      continue;
+    }
+    if (steps) installed = steps.text;
     if (digest(installed) === digest(fs.readFileSync(path.join(PLUGIN_ASSETS, ...asset.split('/')), 'utf8'))) continue;
-    for (const n of layers) fail(n, `${rel} è diverso da quello del plugin: gli hook eseguono il file così com'è sul disco. Se non è un aggiornamento voluto da una persona, rilancia /agent-harness:setup ${layers[0]}`);
+    for (const n of layers) fail(n, `${rel} è diverso da quello del plugin: gli hook eseguono il file così com'è sul disco. Se non è un aggiornamento voluto da una persona, ${redo}`);
   }
 }
 
@@ -709,7 +759,6 @@ async function verify(start) {
   checkSettings(root, settings, user);
   checkPreCommitStatic(root);
   checkReviewerStatic(root);
-  checkOwnedCopies(root);
   let config = null;
   try {
     config = loadConfig(root);
@@ -718,6 +767,7 @@ async function verify(start) {
     for (const p of error.problems) fail(2, `.claude/harness.json: ${p}`);
     for (const n of [3, 4, 5, 6, 8, 9, 10]) fail(n, 'prove non fatte: serve una .claude/harness.json valida (S2)');
   }
+  checkOwnedCopies(root, config);
   if (config) {
     checkConfigStatic(root, config);
     checkCi(root, config);

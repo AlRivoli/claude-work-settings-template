@@ -179,6 +179,29 @@ describe('verify', { concurrency: 4, timeout: 600_000 }, () => {
     assert.match(r.stdout, /\.claude\/commands\/adversarial-review\.md è diverso da quello del plugin/);
   });
 
+  // Size is no excuse: a harness file over 1 MiB was skipped. The check file is compared too, apart from its steps,
+  // which must be plain data: code there would run with the check.
+  it('FAIL: an oversized harness file, and code among the steps of the check', async () => {
+    const repo = copy();
+    edit(repo, '.claude/hooks/lib.mjs', (t) => `${t}// ${'x'.repeat(2 * 1024 * 1024)}\n`);
+    edit(repo, 'scripts/check.mjs', (t) => t.replace('/* @steps */ [', '/* @steps */ [(process.exitCode = 0, null),'));
+    commitAll(repo);
+    const r = await verify(repo);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(layers(r.stdout).S2, 'FAIL', r.stdout);
+    assert.equal(layers(r.stdout).S3, 'FAIL', r.stdout);
+    assert.match(r.stdout, /\.claude\/hooks\/lib\.mjs è diverso da quello del plugin/);
+    assert.match(r.stdout, /scripts\/check\.mjs: i passi del check non sono solo dati/);
+  });
+
+  it('FAIL: the fixed part of the check differs from the plugin\'s; the generated steps alone are not a difference', async () => {
+    const repo = copy();
+    edit(repo, 'scripts/check.mjs', (t) => t.replace("if (!why) continue;", "if (!why || true) continue;"));
+    commitAll(repo);
+    const r = await expectOnly(repo, 'S3');
+    assert.match(r.stdout, /scripts\/check\.mjs è diverso da quello del plugin[^\n]*setup 3/);
+  });
+
   it('FAIL: a weakened test is not seen', async () => {
     const repo = copy();
     edit(repo, '.claude/hooks/weakening.mjs', (t) => t.replace(/^export function scanDiff\(.*\) \{/m, '$&\n  return [];'));
@@ -221,6 +244,14 @@ describe('verify', { concurrency: 4, timeout: 600_000 }, () => {
     fs.renameSync(path.join(moved, '.github', 'CODEOWNERS'), path.join(moved, 'CODEOWNERS'));
     commitAll(moved);
     assert.equal(layers((await verify(moved)).stdout).S9, 'PASS');
+
+    // A file with only comments, or with rules that name nobody, leaves nobody to ask either.
+    for (const text of ['# owners to come\n\n', '/.claude/harness.json\n/.claude/hooks/**\n']) {
+      const empty = copy();
+      write(empty, '.github/CODEOWNERS', text);
+      commitAll(empty);
+      assert.match((await expectOnly(empty, 'S9')).stdout, /\.github\/CODEOWNERS non assegna nessun owner/, JSON.stringify(text));
+    }
   });
 
   it('FAIL: .env readable', async () => {
