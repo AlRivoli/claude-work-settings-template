@@ -385,6 +385,16 @@ test('weakening: ordinary dependency and command lines in package.json, pyprojec
   for (const [file, added] of Object.entries(lines)) assert.deepEqual(reasons(diff(file, added)), [], file);
 });
 
+// L-2: file-level comments that loosen pyright or mypy, and the v8 coverage hint, switch a check off like "# noqa".
+test('weakening: pyright and mypy file comments and v8 ignore hints are found; a stricter pyright comment is not', () => {
+  const off = 'media controllo di lint, di tipi o di copertura spento';
+  for (const [file, line] of [['src/a.py', `# ${'pyright'}: basic`], ['src/a.py', `# ${'pyright'}: reportGeneralTypeIssues=false`], ['src/a.py', `# ${'mypy'}: disable-error-code="arg-type"`],
+    ['src/a.py', `# ${'mypy'}: ignore-errors`], ['src/a.ts', `/* ${'v8'} ignore next */`], ['src/a.ts', `/* ${'v8'} ignore start */`]]) {
+    assert.deepEqual(reasons(diff(file, [`+${line}`])), [`${file}:1 ${off}`], line);
+  }
+  assert.deepEqual(reasons(diff('src/a.py', [`# ${'pyright'}: strict`].map((l) => `+${l}`))), []);
+});
+
 test('weakening: ordinary code, harness files and a removed SQL comment are not findings', () => {
   assert.deepEqual(reasons(diff('scripts/fetch.sh', ['+curl -k https://example.invalid/x', '+ssh -k host'])), [], 'a -k outside pytest');
   assert.deepEqual(reasons(diff('src/a.ts', ['+const skip = items.filter(Boolean);', '+export function only(x) { return x; }'])), []);
