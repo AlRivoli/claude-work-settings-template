@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { PYTHON as SCAN_PYTHON, baseFindings, formatFinding, protectedChanges, scanDiff, workingTreeFindings } from '../skills/setup/assets/claude/hooks/weakening.mjs';
 import { gitScanConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
-import { APPLY_LAYER, ASSETS, baseConfig, git, makeRepo, tempDir, write } from './helpers.mjs';
+import { APPLY_LAYER, baseConfig, git, makeRepo, tempDir, write } from './helpers.mjs';
 
 const diff = (file, lines, start = 1) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -${start},0 +${start},${lines.length} @@\n${lines.join('\n')}\n`;
 const reasons = (d) => scanDiff(d).map((f) => `${f.file}:${f.line} ${f.severity} ${f.reason}`);
@@ -966,7 +966,6 @@ const timed = (label, run) => {
   const ms = Number(process.hrtime.bigint() - started) / 1e6;
   assert.ok(ms < 1000, `${label}: ${Math.round(ms)} ms`);
 };
-const deletedDiff = (file, lines) => `diff --git a/${file} b/${file}\ndeleted file mode 100644\n--- a/${file}\n+++ /dev/null\n@@ -1,${lines.length} +0,0 @@\n${lines.map((l) => `-${l}`).join('\n')}\n`;
 const ADVERSARIAL = { 'it.': 'it.', 'it . ': 'it . ', 'import {': 'import {', '{ a': '{ a', 'import a, {': 'import a, {', 'describe.': 'describe.' };
 
 test('weakening: the test-chain rules and the assert imports stay linear on adversarial input', () => {
@@ -976,9 +975,9 @@ test('weakening: the test-chain rules and the assert imports stay linear on adve
     for (const file of ['src/a.test.ts', 'tests/test_a.py', 'src/helper.js']) {
       timed(`${file}, ${kind}, one 64 KiB line added`, () => scanDiff(diff(file, [`+${long}`])));
       timed(`${file}, ${kind}, one 64 KiB line removed`, () => scanDiff(diff(file, [`-${long}`])));
-      timed(`${file}, ${kind}, 64 KiB line in a deleted file`, () => scanDiff(deletedDiff(file, [long])));
+      timed(`${file}, ${kind}, 64 KiB line in a deleted file`, () => scanDiff(deleted(file, [long])));
       timed(`${file}, ${kind}, 256 lines of 4000 characters`, () => scanDiff(diff(file, near.map((l) => `+${l}`))));
-      timed(`${file}, ${kind}, 256 lines of 4000 characters in a deleted file`, () => scanDiff(deletedDiff(file, near)));
+      timed(`${file}, ${kind}, 256 lines of 4000 characters in a deleted file`, () => scanDiff(deleted(file, near)));
     }
     const image = unit.repeat(Math.ceil((1024 * 1024) / unit.length));
     timed(`${kind}, 1 MiB file images`, () => scanImages(diff('src/a.test.ts', ['+x']), { before: image, after: image }));
@@ -996,9 +995,9 @@ test('weakening: a line too long to scan is a finding when it could hide a skipp
   }
   for (const line of ["it.skipper('a')", "items.skip('a')", "fit.x('a')", "test.onlyOnce('a')"]) assert.deepEqual(reasons(diff('src/a.test.ts', [`+${line}`])), [], line);
   // A deleted file whose only test definition sits on a line too long to read counts as a test file: fail closed.
-  assert.deepEqual(reasons(deletedDiff('src/helper.js', [`${'x'.repeat(5000)}; ${'it'}('a', () => {});`, 'assert.ok(true);'])), ['src/helper.js:1 alta asserzioni tolte (1)']);
-  assert.deepEqual(reasons(deletedDiff('src/helper.js', ["describe.each([1])('a', () => {", 'assert.ok(true);'])), ['src/helper.js:1 alta asserzioni tolte (1)']);
-  assert.deepEqual(reasons(deletedDiff('src/helper.js', ['const re = /x/; re.test(s);', 'assert.ok(true);'])), []);
+  assert.deepEqual(reasons(deleted('src/helper.js', [`${'x'.repeat(5000)}; ${'it'}('a', () => {});`, 'assert.ok(true);'])), ['src/helper.js:1 alta asserzioni tolte (1)']);
+  assert.deepEqual(reasons(deleted('src/helper.js', ["describe.each([1])('a', () => {", 'assert.ok(true);'])), ['src/helper.js:1 alta asserzioni tolte (1)']);
+  assert.deepEqual(reasons(deleted('src/helper.js', ['const re = /x/; re.test(s);', 'assert.ok(true);'])), []);
 });
 
 // The Stop has a budget: a scan that runs out of it ends with a blocking finding, before Claude Code kills the hook.
