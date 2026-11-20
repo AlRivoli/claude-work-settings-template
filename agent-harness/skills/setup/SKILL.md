@@ -48,6 +48,7 @@ argument-hint: "[numeri degli strati, es. 1 2 3; vuoto = propone quelli mancanti
    | S6 | Se `.gitignore` è cambiato, mostra la riga aggiunta (`.claude/settings.local.json`). Su un repo configurato prima che S6 la scrivesse, rilancia lo strato 6: senza, lo Stop si blocca appena esiste quel file. |
    | S9 | Mostra la riga d'installazione delle dipendenze e le note. In `CODEOWNERS` resta `@OWNER`: chiedi all'umano chi metterci. |
 
+   Se lo script si ferma con «c'è la configurazione di un altro harness», segui «Migrazione da un altro harness» qui sotto.
 4. **Committa** con il messaggio stampato: `git commit -m "<messaggio>"`. Se lo script dice «nessuna modifica», non c'è niente da committare.
 5. **Alla fine** riporta:
    - i commit creati;
@@ -57,3 +58,13 @@ argument-hint: "[numeri degli strati, es. 1 2 3; vuoto = propone quelli mancanti
      - S9: sostituire `@OWNER` in `CODEOWNERS`, proteggere il ramo principale, rendere obbligatori il job `check` e la revisione dei code owner. Il job `protected-files` è informativo, non un gate; su GitLab Free non c'è approvazione dei code owner, quindi resta solo la revisione di una persona;
      - S4–S7: gli hook valgono dalla prossima sessione o dopo averli rivisti in `/hooks`;
      - controllare tutto con `/agent-harness:verify`.
+
+## Migrazione da un altro harness
+
+Un repo già adattato con un altro harness (per esempio `ai-native-harness`) ha spesso `.claude/harness.json` con un altro schema e degli hook in `.claude/hooks/` che importano `./lib.mjs`, lo stesso nome della libreria di agent-harness. Sovrascriverla li romperebbe: ogni chiamata finirebbe con un `SyntaxError` all'import.
+
+Per questo ogni strato che scrive in `.claude/` (S2–S10) si ferma prima di scrivere e stampa l'elenco esatto di cosa togliere: la `harness.json` dell'altro schema, la sua `lib.mjs`, gli script che la importano e le loro registrazioni in `.claude/settings.json` o `settings.local.json`. S1 e S11 non leggono la configurazione e proseguono.
+
+1. Mostra l'elenco all'umano. Le rimozioni le decide e le fa lui, in un commit suo (`chore: remove the previous harness`): non toglierle da solo.
+2. Il resto dell'altro harness non si tocca da solo: regole `deny`, pre-commit (per esempio lefthook), CI, sezioni di `AGENTS.md`. Fallo rivedere all'umano. S7 segnala le regole `deny` che nascondono `.env.example`, verify (S1, S11) le righe di `AGENTS.md` che nominano comandi o file dell'altro harness.
+3. Rilancia lo strato.

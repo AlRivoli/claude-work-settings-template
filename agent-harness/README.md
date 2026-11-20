@@ -11,6 +11,10 @@ Plugin di Claude Code che prepara un repo perché un agente ci lavori senza fare
 
 Gli strati e i loro file sono in [skills/setup/references/layers.md](skills/setup/references/layers.md).
 
+## Migrazione da un altro harness
+
+Un altro harness in `.claude/` (una `harness.json` con un altro schema, una `.claude/hooks/lib.mjs` non nostra, script in `.claude/hooks/` che importano `./lib.mjs`) ferma ogni strato che scrive in `.claude/` prima che scriva qualcosa. Lo script elenca cosa togliere, registrazioni nei settings comprese: la libreria di agent-harness ha lo stesso nome, e sovrascriverla romperebbe quegli hook a ogni chiamata. Le rimozioni le fa l'umano in un commit suo; il resto (regole `deny`, lefthook, CI, `AGENTS.md`) va rivisto a mano. Procedura in [skills/setup/SKILL.md](skills/setup/SKILL.md#migrazione-da-un-altro-harness).
+
 ## Requisiti e limiti
 
 - Node 20 o successivo: gli hook e gli script sono Node senza dipendenze.

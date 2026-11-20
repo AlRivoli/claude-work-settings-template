@@ -140,6 +140,57 @@ test('setup: refuses main, a dirty tree and a layer without its prerequisites', 
   assert.equal(git(fresh, 'status', '--porcelain').stdout, '', 'a refused layer wrote something');
 });
 
+// Field test B2: a repo adapted by another harness. Its lib.mjs has the same name as ours and its hooks import it:
+// overwriting it breaks them. Every layer that writes under .claude/ stops before writing anything and lists what to
+// remove; S1 and S11 do not use the configuration and go on.
+const FOREIGN_LIB = "// Libreria condivisa dagli hook dell'harness.\nexport const projectDir = process.cwd();\nexport function block() {}\n";
+const FOREIGN_HOOK = "import { block, projectDir } from './lib.mjs';\nblock(projectDir);\n";
+const FOREIGN_SETTINGS = JSON.stringify({
+  hooks: {
+    PreToolUse: [{ matcher: 'Edit|Write', hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR"/.claude/hooks/protect-files.mjs' }] }],
+    Stop: [{ hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR"/.claude/hooks/check-all.mjs' }] }],
+  },
+}, null, 2);
+
+test('setup: a foreign harness stops every .claude layer before writing, with the list of what to remove', (t) => {
+  const pristine = project(t, {
+    ...NODE_REPO,
+    '.claude/harness.json': JSON.stringify({ checkCommand: 'pnpm check', maxStopAttempts: 3, fileChecks: [] }),
+    '.claude/hooks/lib.mjs': FOREIGN_LIB,
+    '.claude/hooks/protect-files.mjs': FOREIGN_HOOK,
+    '.claude/hooks/check-all.mjs': FOREIGN_HOOK,
+    '.claude/settings.json': FOREIGN_SETTINGS,
+  });
+  // Half migrated: our lib.mjs already replaced theirs, their hooks are still there and registered.
+  const half = project(t, {
+    ...NODE_REPO,
+    '.claude/hooks/lib.mjs': fs.readFileSync(path.join(ASSETS, 'claude', 'hooks', 'lib.mjs'), 'utf8'),
+    '.claude/hooks/protect-files.mjs': FOREIGN_HOOK,
+    '.claude/hooks/check-all.mjs': FOREIGN_HOOK,
+    '.claude/settings.json': FOREIGN_SETTINGS,
+  });
+  for (const [repo, foreignConfig] of [[pristine, true], [half, false]]) {
+    const lib = fs.readFileSync(path.join(repo, '.claude', 'hooks', 'lib.mjs'));
+    for (const n of [2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+      const r = apply(repo, n);
+      assert.equal(r.status, 1, `S${n}: ${r.stdout}`);
+      assert.match(r.stderr, /un altro harness/, `S${n}: ${r.stderr}`);
+      for (const rel of ['.claude/hooks/protect-files.mjs', '.claude/hooks/check-all.mjs']) assert.ok(r.stderr.includes(rel), `S${n} names ${rel}: ${r.stderr}`);
+      assert.match(r.stderr, /PreToolUse[^\n]*protect-files\.mjs/, 'names the registration to remove');
+      assert.match(r.stderr, /Stop[^\n]*check-all\.mjs/);
+      if (foreignConfig) assert.match(r.stderr, /\.claude\/harness\.json/);
+      assert.doesNotMatch(r.stderr, /chiave sconosciuta/, 'a migration message, not 26 schema problems');
+      assert.equal(git(repo, 'status', '--porcelain', '--untracked-files=all').stdout, '', `S${n} wrote something`);
+      assert.deepEqual(fs.readFileSync(path.join(repo, '.claude', 'hooks', 'lib.mjs')), lib, `S${n} touched lib.mjs`);
+    }
+    for (const n of [1, 11]) {
+      const r = apply(repo, n);
+      assert.equal(r.status, 0, `S${n} does not use the configuration: ${r.stderr}`);
+      assert.equal(commit(repo, n).status, 0);
+    }
+  }
+});
+
 // Field test B1: .claude/ in a shared .git/info/exclude. The harness files must be tracked: an ignored path is
 // staged with -f (and keeps its executable bit), and a file a broken run left on disk but untracked is staged again.
 test('setup: harness files ignored by info/exclude are still staged, executable bit included; a re-run stages leftovers', (t) => {

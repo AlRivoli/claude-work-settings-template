@@ -289,8 +289,65 @@ function settingsEdit(layer) {
 }
 
 function needConfig(ctx) {
+  if (ctx.foreign) throw new Refusal(ctx.foreign);
+  if (ctx.configError) throw new Refusal(ctx.configError.message);
   if (!ctx.config) throw new Refusal('Manca .claude/harness.json valido: applica prima lo strato 2.');
   return ctx.config;
+}
+
+// ----------------------------------------------------------------------------------------------- another harness
+
+// The scripts this plugin installs in .claude/hooks: any other script there is not ours.
+const OUR_HOOK_SCRIPTS = new Set(['lib.mjs', 'guard.mjs', 'file-check.mjs', 'stop-check.mjs', 'weakening.mjs', 'pre-commit.mjs', 'py-shadow.py']);
+const SCRIPT_PATH = /(?:\$\{?CLAUDE_PROJECT_DIR\}?"?[\\/]|(?<=^|[\s"'])(?:\.[\\/])?)((?:[\w.-]+[\\/])*[\w.-]+\.(?:mjs|cjs|js|py|sh))(?=$|[\s"'])/g;
+const IMPORTS_LIB = /\bfrom\s*["']\.\/lib\.mjs["']|\bimport\s*\(\s*["']\.\/lib\.mjs["']/;
+
+/** The repo files a hook command runs, as paths relative to the root: `node "$CLAUDE_PROJECT_DIR"/.claude/hooks/x.mjs`, quoted either way, or relative. */
+export function hookScripts(command) {
+  return [...String(command).matchAll(SCRIPT_PATH)].map((m) => m[1].replace(/\\/g, '/'));
+}
+
+/** Every hook command of a settings object: { event, matcher, command }. */
+export function hookEntries(settings) {
+  const out = [];
+  for (const [event, entries] of Object.entries(settings?.hooks && typeof settings.hooks === 'object' ? settings.hooks : {})) {
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      for (const h of Array.isArray(entry?.hooks) ? entry.hooks : []) out.push({ event, matcher: String(entry.matcher ?? ''), command: String(h?.command ?? '') });
+    }
+  }
+  return out;
+}
+
+const textOf = (file) => fs.readFileSync(file, 'utf8').replace(/^﻿/, '').replace(/\r\n/g, '\n');
+
+/**
+ * The migration message when another harness lives in .claude, or null. Another harness is a harness.json that is
+ * not ours (not even an invalid one of ours), a lib.mjs that is not ours, or a script in .claude/hooks that imports
+ * ./lib.mjs and is not ours: our lib.mjs has the same name, and replacing it breaks that script.
+ */
+function foreignHarness(repo) {
+  const hooksDir = path.join(repo, '.claude', 'hooks');
+  const raw = readJson(path.join(repo, '.claude', 'harness.json'));
+  const foreignConfig = raw !== null && !(raw.version === 1 && Array.isArray(raw.check?.argv));
+  const libFile = path.join(hooksDir, 'lib.mjs');
+  const foreignLib = fs.existsSync(libFile) && !textOf(libFile).startsWith('// agent-harness:');
+  const dependents = (fs.existsSync(hooksDir) ? fs.readdirSync(hooksDir) : [])
+    .filter((name) => /\.(?:mjs|cjs|js)$/.test(name) && !OUR_HOOK_SCRIPTS.has(name) && fs.statSync(path.join(hooksDir, name)).isFile() && IMPORTS_LIB.test(textOf(path.join(hooksDir, name))))
+    .map((name) => `.claude/hooks/${name}`);
+  if (!foreignConfig && !foreignLib && dependents.length === 0) return null;
+  const registered = ['.claude/settings.json', '.claude/settings.local.json'].flatMap((rel) => hookEntries(readJson(path.join(repo, ...rel.split('/'))))
+    .filter((h) => hookScripts(h.command).some((s) => s.startsWith('.claude/hooks/') && !OUR_HOOK_SCRIPTS.has(s.slice('.claude/hooks/'.length))))
+    .map((h) => `${rel}: ${h.event}${h.matcher ? ` su ${h.matcher}` : ''} → ${h.command.slice(0, 120)}`));
+  const lines = [
+    'In .claude c\'è la configurazione di un altro harness: non scrivo niente, perché i suoi hook importano .claude/hooks/lib.mjs e quel nome lo usa anche agent-harness.',
+    'Per migrare, su questo ramo e in un commit tuo (chore: remove the previous harness):',
+    ...(foreignConfig ? ['- togli .claude/harness.json: ha lo schema di un altro harness (git rm .claude/harness.json)'] : []),
+    ...(foreignLib ? ['- togli .claude/hooks/lib.mjs: non è quello di agent-harness'] : []),
+    ...dependents.map((rel) => `- togli ${rel}: importa ./lib.mjs`),
+    ...registered.map((r) => `- togli la registrazione da ${r}`),
+    'Le altre parti di quell\'harness (regole deny, pre-commit, CI, AGENTS.md) restano: rivedile prima del commit. Poi rilancia questo strato.',
+  ];
+  return lines.join('\n');
 }
 
 function plan(layer, ctx) {
@@ -304,6 +361,7 @@ function plan(layer, ctx) {
         }),
       ];
     case 2:
+      if (ctx.configError) throw new Refusal(ctx.configError.message); // kept as it is, so it must be valid
       return [keep('.claude/harness.json', () => `${JSON.stringify(buildConfig(ctx.facts, chooseProfiles(ctx.facts, ctx.profile), chooseCi(ctx.facts, ctx.ci)), null, 2)}\n`), LIB];
     case 3: {
       const config = needConfig(ctx);
@@ -399,19 +457,23 @@ export function applyLayer(layer, { repo, profile, ci, dryRun = false }) {
   repo = fs.realpathSync.native(repo);
   preconditions(repo);
   const facts = repoFacts(repo);
-  const existing = readJson(path.join(repo, '.claude', 'harness.json'));
+  const foreign = foreignHarness(repo);
+  // Validated only for the layers that read it (needConfig): S1, S7, S10 and S11 do not.
+  const existing = foreign ? null : readJson(path.join(repo, '.claude', 'harness.json'));
   let config = null;
+  let configError = null;
   if (existing) {
     try {
       config = validateConfig(existing);
     } catch (error) {
-      throw new Refusal(error.message);
+      configError = error;
     }
   }
-  const ctx = { repo, facts, config, notes: [], profile, ci };
+  const ctx = { repo, facts, config, configError, foreign, notes: [], profile, ci };
   const report = [];
   const changed = [];
   const items = plan(layer, ctx);
+  if (foreign && items.some((i) => i.rel.startsWith('.claude/'))) throw new Refusal(foreign);
   // A file on disk that git does not track (an ignored path, a run that stopped before `git add`) is not in place:
   // the clean-tree check cannot see an ignored one, so it is staged here rather than reported as unchanged.
   const tracked = new Set(git(repo, ['ls-files', '-z', '--', ...items.map((i) => i.rel)]).stdout.split('\0').filter(Boolean));
