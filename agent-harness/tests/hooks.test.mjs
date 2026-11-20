@@ -787,6 +787,8 @@ test('stop: when git cannot list the changes (no commit yet), the turn is blocke
   const r = stop(repo);
   assert.equal(r.status, 2);
   assert.match(r.stderr, /file protetti e indebolimenti non controllati/);
+  // Gate LOW-5: the comparison starts from the session base, not always from HEAD.
+  assert.match(r.stderr, /git non sa dire cosa è cambiato dalla base della sessione o da HEAD/);
 });
 
 test('stop: the attempt counter is never written through a link', (t) => {

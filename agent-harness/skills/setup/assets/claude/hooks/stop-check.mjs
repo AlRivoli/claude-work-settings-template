@@ -286,7 +286,7 @@ function problems(config, skipCheck, sessionId) {
   const changed = base && changedFiles(base);
   if (!changed) {
     // Skipping these checks in silence would let a weakened diff end the turn.
-    found.push('git non sa dire cosa è cambiato rispetto a HEAD (il repo non ha ancora un commit, oppure git non risponde): file protetti e indebolimenti non controllati, il turno resta aperto. Se il repo non ha commit, chiedi all\'umano di farne uno.');
+    found.push('git non sa dire cosa è cambiato dalla base della sessione o da HEAD (il repo non ha ancora un commit, oppure git non risponde): file protetti e indebolimenti non controllati, il turno resta aperto. Se il repo non ha commit, chiedi all\'umano di farne uno.');
   } else {
     const rules = protectionRules(config);
     const committed = committedFiles(ROOT, timeLeft(DEADLINE, GIT_CAP_MS), base);
