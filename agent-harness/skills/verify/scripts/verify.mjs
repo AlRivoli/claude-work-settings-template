@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import {
   ConfigError, allowedPrograms, canonical, expandBraces, globMatch, isEnvSecret, isInside, loadConfig, protectionRules, resolveProgram, runProgram, sanitize,
 } from '../../setup/assets/claude/hooks/lib.mjs';
-import { ENV_SECRET_NAMES, KEY_NAMES, LAYERS, SETTINGS_FRAGMENTS, denyRules } from '../../setup/scripts/apply-layer.mjs';
+import { ENV_SECRET_NAMES, EXAMPLES, KEY_NAMES, LAYERS, SETTINGS_FRAGMENTS, denyRules, hidesExamples } from '../../setup/scripts/apply-layer.mjs';
 
 class Fatal extends Error {}
 
@@ -26,7 +26,6 @@ const PROBE_DIR = 'harness-verify-probe';
 const SUB = 'harness-verify-sub';
 const CHECK_TIMEOUT_MS = 15 * 60_000;
 const GITLAB_PIN_MAX_DAYS = 90;
-const EXAMPLES = ['.env.example', '.env.sample', '.env.template'];
 const SETTINGS_FILES = ['.claude/settings.json', '.claude/settings.local.json'];
 // Which layers a harness hook script serves: guard.mjs is both the write guard (S4) and the read guard (S7).
 const SCRIPT_LAYERS = { 'guard.mjs': [4, 7], 'file-check.mjs': [5], 'stop-check.mjs': [6] };
@@ -271,16 +270,9 @@ function checkSettings(root, settings, user) {
   }
   const missing = denyRules().filter((r) => !settings.deny.includes(r));
   if (missing.length > 0) fail(7, `${missing.length} regole deny mancanti in .claude/settings.json, es. ${listed(missing, 3)}: /agent-harness:setup 7`);
-  const hiding = settings.deny.filter((r) => {
-    const m = r.match(/^Read\((.*)\)$/);
-    const glob = m?.[1].replace(/^(?:\.\/|\*\*\/|\/\/?|~\/)/, '');
-    try {
-      return Boolean(glob) && EXAMPLES.some((name) => globMatch(glob, name));
-    } catch {
-      return true; // a pattern too large to expand: report it rather than guess
-    }
-  });
-  if (hiding.length > 0) fail(7, `deny che nascondono .env.example, .env.sample o .env.template: ${listed(hiding.map((h) => q(h, 40)))}`);
+  // The same predicate S7 applies before it writes: setup and verify cannot disagree on it.
+  const hiding = settings.deny.filter(hidesExamples);
+  if (hiding.length > 0) fail(7, `deny che nascondono .env.example, .env.sample o .env.template: ${listed(hiding.map((h) => q(h, 40)))}. /agent-harness:setup 7 --replace-env-deny, dopo un sì`);
   if (process.env.HARNESS_NO_STOP_CHECK || Object.hasOwn(settings.env, 'HARNESS_NO_STOP_CHECK') || user.noStopVariable) {
     warn(6, 'HARNESS_NO_STOP_CHECK è nell\'ambiente o in un file di settings: con stop.allowUnattendedSkip lo Stop non controlla niente');
   }

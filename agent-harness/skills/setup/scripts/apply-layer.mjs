@@ -2,7 +2,7 @@
 // Applies one agent-harness layer (S1-S11) to a repo and stages it, so that every layer is one commit.
 // Run by /agent-harness:setup through Bash: once S4 is in place, the Write tool cannot touch protected files.
 //
-//   node apply-layer.mjs <1-11> [--repo <dir>] [--profile node-ts|python|mixed] [--ci github,gitlab|none] [--dry-run]
+//   node apply-layer.mjs <1-11> [--repo <dir>] [--profile node-ts|python|mixed] [--ci github,gitlab|none] [--replace-env-deny] [--dry-run]
 //
 // Refuses on main/master and on a dirty tree. Harness-owned files (hooks, reviewer) are brought to the plugin's
 // version; files the repo adapts (AGENTS.md, harness.json, check, CI) are created only when missing.
@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOOK_TIMEOUT_S, KEY_NAMES, expandBraces, protectionRules, resolveProgram, validateConfig } from '../assets/claude/hooks/lib.mjs';
+import { HOOK_TIMEOUT_S, KEY_NAMES, expandBraces, globMatch, protectionRules, resolveProgram, validateConfig } from '../assets/claude/hooks/lib.mjs';
 
 const ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
 const asset = (rel) => fs.readFileSync(path.join(ASSETS, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -55,9 +55,25 @@ export const SETTINGS_FRAGMENTS = {
   7: { hooks: { PreToolUse: [{ matcher: 'Read|Grep|Glob', hooks: [hookCommand('guard.mjs', HOOK_TIMEOUT_S.guard)] }] }, deny: true },
 };
 
-/** Adds a layer's hooks and deny rules to an existing settings object; keeps everything else as it is. */
-export function mergeSettings(settings, fragment) {
+export const EXAMPLES = ['.env.example', '.env.sample', '.env.template'];
+
+/**
+ * True for a Read deny rule that also hides an example file (`Read(./.env.*)`): in Claude Code a deny beats any
+ * allow. verify FAILs S7 on these, and S7 names them before it writes.
+ */
+export function hidesExamples(rule) {
+  const glob = String(rule).match(/^Read\((.*)\)$/)?.[1].replace(/^(?:\.\/|\*\*\/|\/\/?|~\/)/, '');
+  try {
+    return Boolean(glob) && EXAMPLES.some((name) => globMatch(glob, name));
+  } catch {
+    return true; // a pattern too large to expand: report it rather than guess
+  }
+}
+
+/** Adds a layer's hooks and deny rules to an existing settings object; keeps everything else as it is, apart from the deny rules in `drop`. */
+export function mergeSettings(settings, fragment, drop = []) {
   const out = structuredClone(settings);
+  if (drop.length > 0 && Array.isArray(out.permissions?.deny)) out.permissions.deny = out.permissions.deny.filter((r) => !drop.includes(r));
   for (const [event, entries] of Object.entries(fragment.hooks)) {
     out.hooks ??= {};
     out.hooks[event] ??= [];
@@ -271,7 +287,7 @@ const LIB = owned('.claude/hooks/lib.mjs', 'claude/hooks/lib.mjs');
 const WEAKENING = owned('.claude/hooks/weakening.mjs', 'claude/hooks/weakening.mjs');
 const GUARD = owned('.claude/hooks/guard.mjs', 'claude/hooks/guard.mjs');
 
-function settingsEdit(layer) {
+function settingsEdit(layer, drop = []) {
   return edit('.claude/settings.json', (text) => {
     let current = {};
     if (text !== null) {
@@ -284,7 +300,7 @@ function settingsEdit(layer) {
       })();
     }
     if (current === null || typeof current !== 'object' || Array.isArray(current)) throw new Refusal('.claude/settings.json non contiene un oggetto JSON.');
-    return `${JSON.stringify(mergeSettings(current, SETTINGS_FRAGMENTS[layer]), null, 2)}\n`;
+    return `${JSON.stringify(mergeSettings(current, SETTINGS_FRAGMENTS[layer], drop), null, 2)}\n`;
   });
 }
 
@@ -386,8 +402,28 @@ function plan(layer, ctx) {
       const files = [LIB, WEAKENING, owned('.claude/hooks/stop-check.mjs', 'claude/hooks/stop-check.mjs'), settingsEdit(6)];
       return projectIgnores(ctx.repo, LOCAL_SETTINGS) ? files : [...files, gitignoreLine(LOCAL_SETTINGS)];
     }
-    case 7:
-      return [LIB, GUARD, settingsEdit(7)];
+    case 7: {
+      // Decided before any file is written: a deny that hides .env.example makes verify FAIL S7.
+      const hiding = (rel) => {
+        const deny = readJson(path.join(ctx.repo, ...rel.split('/')))?.permissions?.deny;
+        return Array.isArray(deny) ? deny.filter((r) => typeof r === 'string' && hidesExamples(r)) : [];
+      };
+      const shared = hiding('.claude/settings.json');
+      const local = hiding('.claude/settings.local.json');
+      const why = 'nascondono anche .env.example, .env.sample e .env.template (in Claude Code un deny vince su ogni allow)';
+      // Never weakened in silence: the narrower set replaces them only after a person said yes.
+      if (shared.length > 0 && !ctx.replaceEnvDeny) {
+        throw new Refusal([
+          `.claude/settings.json ha regole deny che ${why}: ${shared.join(', ')}.`,
+          'Con queste, /agent-harness:verify dà FAIL su S7. Lo strato le sostituisce con le regole per nome dei .env veri (.env, .env.local, .env.production, …) più l\'hook guard.mjs, che nega in lettura anche le varianti non elencate (.env.bak, .env.foo).',
+          'Limite: quelle varianti restano negate solo finché gli hook sono attivi (niente "disableAllHooks", Node installato).',
+          'Se l\'umano è d\'accordo, rilancia con --replace-env-deny. Le regole deny di Edit restano come sono.',
+        ].join('\n'));
+      }
+      if (shared.length > 0) ctx.notes.push(`tolte da .claude/settings.json le regole deny che ${why}: ${shared.join(', ')}. I .env veri restano negati per nome; le varianti non elencate (.env.bak, .env.foo) le nega guard.mjs, solo con gli hook attivi`);
+      if (local.length > 0) ctx.notes.push(`.claude/settings.local.json ha regole deny che ${why}: ${local.join(', ')}. Quel file è locale e non lo tocco: verify darà FAIL su S7 finché una persona non le toglie`);
+      return [LIB, GUARD, settingsEdit(7, shared)];
+    }
     case 8:
       needConfig(ctx);
       return [LIB, owned('.claude/hooks/pre-commit.mjs', 'claude/hooks/pre-commit.mjs'), owned('.githooks/pre-commit', 'githooks/pre-commit', 0o755)];
@@ -453,7 +489,7 @@ function writeInside(repo, rel, content, mode) {
   if (mode && process.platform !== 'win32') fs.chmodSync(target, mode);
 }
 
-export function applyLayer(layer, { repo, profile, ci, dryRun = false }) {
+export function applyLayer(layer, { repo, profile, ci, dryRun = false, replaceEnvDeny = false }) {
   repo = fs.realpathSync.native(repo);
   preconditions(repo);
   const facts = repoFacts(repo);
@@ -469,7 +505,7 @@ export function applyLayer(layer, { repo, profile, ci, dryRun = false }) {
       configError = error;
     }
   }
-  const ctx = { repo, facts, config, configError, foreign, notes: [], profile, ci };
+  const ctx = { repo, facts, config, configError, foreign, notes: [], profile, ci, replaceEnvDeny };
   const report = [];
   const changed = [];
   const items = plan(layer, ctx);
@@ -530,9 +566,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     for (let i = 0; i < args.length; i += 1) {
       const a = args[i];
       if (a === '--dry-run') options.dryRun = true;
+      else if (a === '--replace-env-deny') options.replaceEnvDeny = true;
       else if (['--repo', '--profile', '--ci'].includes(a) && args[i + 1]) options[a.slice(2)] = args[(i += 1)];
       else if (/^\d+$/.test(a) && layer === null) layer = Number(a);
-      else throw new Refusal('Uso: apply-layer.mjs <1-11> [--repo <dir>] [--profile node-ts|python|mixed] [--ci github,gitlab|none] [--dry-run]');
+      else throw new Refusal('Uso: apply-layer.mjs <1-11> [--repo <dir>] [--profile node-ts|python|mixed] [--ci github,gitlab|none] [--replace-env-deny] [--dry-run]');
     }
     if (!LAYERS[layer]) throw new Refusal('Lo strato va da 1 a 11.');
     const result = applyLayer(layer, options);

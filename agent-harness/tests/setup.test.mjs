@@ -191,6 +191,34 @@ test('setup: a foreign harness stops every .claude layer before writing, with th
   }
 });
 
+// Field test B5: deny rules of an earlier setup that hide .env.example. S7 used to add its own and say "in stage"
+// while verify FAILed. Now it stops and names them; it replaces them only when asked, and never an Edit rule.
+test('setup: S7 names the deny rules that hide .env.example and replaces them only with --replace-env-deny', (t) => {
+  const settings = { permissions: { deny: ['Read(./.env)', 'Read(./.env.*)', 'Read(**/.env.*)', 'Edit(./.env.*)', 'Bash(rm -rf *)'] } };
+  const repo = project(t, { ...NODE_REPO, '.gitignore': '.claude/settings.local.json\n', '.claude/settings.json': JSON.stringify(settings, null, 2) });
+  const refused = apply(repo, 7);
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /Read\(\.\/\.env\.\*\)/);
+  assert.match(refused.stderr, /Read\(\*\*\/\.env\.\*\)/);
+  assert.match(refused.stderr, /--replace-env-deny/);
+  assert.doesNotMatch(refused.stderr, /Edit\(/, 'an Edit rule hides nothing from reading');
+  assert.equal(git(repo, 'status', '--porcelain', '--untracked-files=all').stdout, '', 'nothing written');
+
+  const r = apply(repo, 7, '--replace-env-deny');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /guard\.mjs/, 'says what still denies the variants that are not listed');
+  const deny = JSON.parse(fs.readFileSync(path.join(repo, '.claude', 'settings.json'), 'utf8')).permissions.deny;
+  for (const gone of ['Read(./.env.*)', 'Read(**/.env.*)']) assert.ok(!deny.includes(gone), gone);
+  for (const kept of ['Read(./.env)', 'Edit(./.env.*)', 'Bash(rm -rf *)', ...denyRules()]) assert.ok(deny.includes(kept), kept);
+  assert.equal(commit(repo, 7).status, 0);
+
+  // A rule in settings.local.json cannot be committed or replaced from here: S7 says verify will fail until a person removes it.
+  write(repo, '.claude/settings.local.json', JSON.stringify({ permissions: { deny: ['Read(.env*)'] } }));
+  const local = apply(repo, 7);
+  assert.equal(local.status, 0, local.stderr);
+  assert.match(local.stdout, /settings\.local\.json[^\n]*Read\(\.env\*\)[^\n]*FAIL/);
+});
+
 // Field test B1: .claude/ in a shared .git/info/exclude. The harness files must be tracked: an ignored path is
 // staged with -f (and keeps its executable bit), and a file a broken run left on disk but untracked is staged again.
 test('setup: harness files ignored by info/exclude are still staged, executable bit included; a re-run stages leftovers', (t) => {

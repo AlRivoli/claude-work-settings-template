@@ -46,6 +46,7 @@ argument-hint: "[numeri degli strati, es. 1 2 3; vuoto = propone quelli mancanti
    | S2 | Mostra `.claude/harness.json` all'umano: profili, CI, check sul file, file protetti. Se vuole cambiarlo, lo cambia lui. |
    | S3 | Mostra i passi generati e le note `!`. Con il repo fidato, lancia il check una volta e riporta l'esito: se è rosso, dillo, ma non correggere il progetto. |
    | S6 | Se `.gitignore` è cambiato, mostra la riga aggiunta (`.claude/settings.local.json`). Su un repo configurato prima che S6 la scrivesse, rilancia lo strato 6: senza, lo Stop si blocca appena esiste quel file. |
+   | S7 | Se lo script si ferma sulle regole `deny` che nascondono `.env.example` (`Read(./.env.*)`), mostra all'umano le regole e il limite che stampa: le varianti non elencate dei `.env` restano negate solo da `guard.mjs`, cioè solo con gli hook attivi. Solo dopo un sì rilancia con `--replace-env-deny`. Le regole in `settings.local.json` le toglie l'umano. |
    | S9 | Mostra la riga d'installazione delle dipendenze e le note. In `CODEOWNERS` resta `@OWNER`: chiedi all'umano chi metterci. |
 
    Se lo script si ferma con «c'è la configurazione di un altro harness», segui «Migrazione da un altro harness» qui sotto.
