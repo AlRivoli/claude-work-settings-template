@@ -177,9 +177,30 @@ function recordBase(file, sha) {
 }
 
 /**
+ * Moves the base back to an older commit: written to a new file (O_EXCL, never through a link) and renamed over the
+ * old one, so a reader sees one sha or the other. On failure the old base stays, and the next Stop reports again.
+ */
+function moveBase(file, sha) {
+  const temp = `${file}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+  try {
+    const fd = fs.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NOFOLLOW, 0o600);
+    try {
+      fs.writeSync(fd, sha);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temp, file);
+  } catch {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+/**
  * The commit the scans compare from, and a problem to report when the recorded one no longer holds: { base, problem }.
- * The recorded session base when it is still behind HEAD. History rewritten under it: the merge-base of the two, or
- * with the upstream, and a problem (blocking): never a silent pass. No base yet: the merge-base with the upstream
+ * The recorded session base when it is still behind HEAD. History rewritten under it (an amend, a reset, a branch
+ * switch): the base moves back to the merge-base of the two, which only widens the diff and hides nothing, and the
+ * rewrite is a problem (blocking) on this turn only. A recorded sha this repo does not have, or no merge-base
+ * (unrelated history): the upstream merge-base or HEAD, and a problem on every turn. No base yet: the merge-base with the upstream
  * (covers what the first turn committed), else HEAD, recorded for the next turns. Without the private folder nothing
  * is recorded and every Stop starts from the upstream or HEAD, as before the session base existed: not a block (the
  * counters are gone too, it would never let go), but a `note` for the human.
@@ -196,8 +217,13 @@ function sessionBase(sessionId, head) {
   }
   const known = recorded !== '' && commitOf(recorded) === recorded;
   if (known && git(['merge-base', '--is-ancestor', recorded, head]).status === 0) return { base: recorded, problem: null };
-  const base = (known && mergeBase(recorded, head)) || upstream() || head;
-  const what = known ? `storia riscritta: la base della sessione (${recorded.slice(0, 12)}) non è più un antenato di HEAD` : 'la base della sessione registrata accanto ai contatori non è un commit di questo repo';
+  const common = known ? mergeBase(recorded, head) : null;
+  if (common) {
+    moveBase(file, common);
+    return { base: common, problem: `Controllo della base: storia riscritta (un amend, un reset, un cambio di ramo): la base della sessione (${recorded.slice(0, 12)}) non è più un antenato di HEAD. Il confronto parte ora dal merge-base ${common.slice(0, 12)}, che diventa la base della sessione: lo segnalo solo in questo turno. Se non l'hai riscritta tu, fermati e chiedi all'umano.` };
+  }
+  const base = upstream() || head;
+  const what = known ? `la base della sessione (${recorded.slice(0, 12)}) non ha storia in comune con HEAD` : 'la base della sessione registrata accanto ai contatori non è un commit di questo repo';
   const how = base === head ? 'i commit della sessione non sono confrontati' : `il confronto parte da ${base.slice(0, 12)}`;
   return { base, problem: `Controllo della base: ${what}; ${how}. Il turno resta aperto finché una persona non guarda la storia. ${NOT_YOURS}` };
 }

@@ -398,11 +398,66 @@ test('stop: history rewritten under the recorded base is reported and compared f
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /storia riscritta/);
   assert.match(r.stderr, /src\/a\.test\.ts:1/);
-  // A base file that does not hold a commit blocks too.
-  fs.writeFileSync(baseOf(repo, id, env.TMP), 'not a commit');
+  // Reported once: the base moves back to the merge-base, and the weakening committed above it stays in sight.
   r = stop(repo, { id, env });
   assert.equal(r.status, 2, r.stderr);
-  assert.match(r.stderr, /base della sessione/);
+  assert.doesNotMatch(r.stderr, /storia riscritta/);
+  assert.match(r.stderr, /src\/a\.test\.ts:1/);
+  // A base file that does not hold a commit, or names one this repo does not have, blocks every turn.
+  for (const text of ['not a commit', 'f'.repeat(40)]) {
+    fs.writeFileSync(baseOf(repo, id, env.TMP), text);
+    for (let turn = 1; turn <= 2; turn += 1) {
+      r = stop(repo, { id, env });
+      assert.equal(r.status, 2, r.stderr);
+      assert.match(r.stderr, /base della sessione/, `${text}, turn ${turn}`);
+    }
+  }
+});
+
+// Gate MEDIUM-1: without an upstream the base is HEAD at the first Stop, and an amend or a branch switch left it off
+// HEAD's history: every later turn blocked. The rewrite is reported once, then the base moves back to the merge-base.
+test('stop: an amend or a branch switch blocks one turn, then the session goes on from the merge-base', (t) => {
+  const committed = (repo, rel, text, message) => {
+    write(repo, rel, text);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', message);
+  };
+  const env = isolated(tempDir(t, 'agent-harness-tmp-'));
+  const twoTurns = (repo, id) => {
+    const first = stop(repo, { id, env });
+    assert.equal(first.status, 2, first.stderr);
+    assert.match(first.stderr, /storia riscritta/);
+    assert.ok(silent(stop(repo, { id, env })), 'the next turn');
+  };
+
+  const amended = makeRepo(t);
+  committed(amended, 'src/b.ts', 'export const b = 1;\n', 'agent work');
+  const amendId = sessionId();
+  assert.ok(silent(stop(amended, { id: amendId, env })));
+  write(amended, 'src/b.ts', 'export const b = 2;\n');
+  assert.equal(git(amended, 'commit', '-q', '--amend', '-am', 'agent work v2').status, 0);
+  twoTurns(amended, amendId);
+
+  const branches = makeRepo(t);
+  git(branches, 'checkout', '-q', '-b', 'feat/a');
+  committed(branches, 'src/a.ts', 'export const a = 1;\n', 'a');
+  git(branches, 'checkout', '-q', 'harness/test');
+  git(branches, 'checkout', '-q', '-b', 'feat/b');
+  committed(branches, 'src/b.ts', 'export const b = 1;\n', 'b');
+  git(branches, 'checkout', '-q', '-b', 'feat/c', 'harness/test');
+  committed(branches, 'src/c.test.ts', `${'test'}.skip('c', () => {});\n`, 'c');
+  git(branches, 'checkout', '-q', 'feat/a');
+  const switchId = sessionId();
+  assert.ok(silent(stop(branches, { id: switchId, env })));
+  git(branches, 'checkout', '-q', 'feat/b');
+  twoTurns(branches, switchId);
+  // A branch whose commits since the merge-base skip a test: a finding every turn, not only the first.
+  git(branches, 'checkout', '-q', 'feat/c');
+  for (let turn = 1; turn <= 2; turn += 1) {
+    const r = stop(branches, { id: switchId, env });
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /src\/c\.test\.ts:1/, `turn ${turn}`);
+  }
 });
 
 test('stop: green and clean lets the turn end silently', (t) => {
