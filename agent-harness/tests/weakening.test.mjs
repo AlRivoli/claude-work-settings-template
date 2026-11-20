@@ -1077,22 +1077,31 @@ test('weakening: the test-chain rules and the assert imports stay linear on adve
     }
     const image = unit.repeat(Math.ceil((1024 * 1024) / unit.length));
     timed(`${kind}, 1 MiB file images`, () => scanImages(diff('src/a.test.ts', ['+x']), { before: image, after: image }));
+    // The untracked-file cap: no line longer than this reaches the scan from the working tree.
+    timed(`${kind}, one 1 MiB line added`, () => scanDiff(diff('src/a.test.ts', [`+${image}`])));
+    timed(`${kind}, one 1 MiB line in a deleted file`, () => scanDiff(deleted('src/helper.js', [image])));
   }
 });
 
-test('weakening: a line too long to scan is a finding when it could hide a skipped test; other long lines are not', () => {
-  const tooLong = 'alta riga troppo lunga per la scansione (oltre 4 KiB): può nascondere un test saltato, va guardata da una persona';
-  assert.deepEqual(reasons(diff('src/a.test.ts', [`+${'x'.repeat(5000)}; ${'it'}.only('a', () => {});`])), [`src/a.test.ts:1 ${tooLong}`]);
+// Gate MEDIUM-2: the 4 KiB skip reported any long line where a base word with a dot and a modifier appeared far
+// apart, so a minified bundle or package.json became a high finding that blocked the Stop and the CI gate. Long lines
+// go through the same chain walk as short ones, which is linear.
+test('weakening: long lines are read by the chain walk like short ones, with no finding for words far apart', () => {
+  assert.deepEqual(reasons(diff('src/a.test.ts', [`+${'x'.repeat(5000)}; ${'it'}.only('a', () => {});`])), ['src/a.test.ts:1 alta test saltato, isolato o lasciato da fare']);
   assert.deepEqual(reasons(diff('dist/app.min.js', [`+${'a=1;'.repeat(2000)}`])), [], 'a long line with nothing to hide');
-  assert.deepEqual(reasons(diff('fixtures/users.json', [`+[${'{"mail":"user@test.com"},'.repeat(300)}{}]`])), [], 'a chain base with no modifier that counts');
+  const bundle = `!function(e,r){${'var a=1;'.repeat(700)}e.context.value=r;${'a+=1;'.repeat(700)}r.${'skip'}(1)}();`;
+  assert.deepEqual(reasons(diff('vendor/lib.min.js', [`+${bundle}`])), [], 'a base word and a modifier far apart');
+  const pkg = (version) => JSON.stringify({ name: 'x', description: `Use ${'it'}. then ${'x'.repeat(5000)} see docs. ${'only'} for tests`, devDependencies: { a: version } });
+  assert.deepEqual(changedIn(diff('package.json', [`-${pkg('1')}`, `+${pkg('2')}`]), pkg('1'), pkg('2')), [], 'a minified package.json with a dependency bump');
   assert.deepEqual(reasons(diff('src/a.test.ts', [`+${'x'.repeat(4000)}`, `+${'it'}.only('a', () => {});`])).map((r) => r.split(' ')[0]), ['src/a.test.ts:2'], 'short lines are still read');
   // The modifier chain keeps its meaning: any modifier before the one that counts, spaces around the dots, whole words.
   for (const line of [`${'it'}.concurrent.skip('a')`, `${'describe'} . sequential . only('a')`, `${'test'}.skipIf(x)('a')`, `${'bench'}.todo('a')`]) {
     assert.equal(reasons(diff('src/a.test.ts', [`+${line}`])).length, 1, line);
   }
   for (const line of ["it.skipper('a')", "items.skip('a')", "fit.x('a')", "test.onlyOnce('a')"]) assert.deepEqual(reasons(diff('src/a.test.ts', [`+${line}`])), [], line);
-  // A deleted file whose only test definition sits on a line too long to read counts as a test file: fail closed.
+  // A deleted file defines tests when a line does, however long it is.
   assert.deepEqual(reasons(deleted('src/helper.js', [`${'x'.repeat(5000)}; ${'it'}('a', () => {});`, 'assert.ok(true);'])), ['src/helper.js:1 alta asserzioni tolte (1)']);
+  assert.deepEqual(reasons(deleted('src/helper.js', [`${'x'.repeat(5000)}; e.context.value = 1; ${'x'.repeat(5000)} f(1);`, 'assert.ok(true);'])), [], 'no definition, only words');
   assert.deepEqual(reasons(deleted('src/helper.js', ["describe.each([1])('a', () => {", 'assert.ok(true);'])), ['src/helper.js:1 alta asserzioni tolte (1)']);
   assert.deepEqual(reasons(deleted('src/helper.js', ['const re = /x/; re.test(s);', 'assert.ok(true);'])), []);
 });

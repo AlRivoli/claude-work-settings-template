@@ -74,16 +74,11 @@ function someChain(text, bases, accepts) {
   return false;
 }
 
-// Longer lines skip the chain walks, linear as they are: such a line is a finding when it holds a chain at all.
-const MAX_CHAIN_LINE = 4096;
+// Every line, however long, goes through the walk: a shortcut on long lines judged words far apart as a chain.
 const SKIP_BASES = /\b(?:describe|it|test|suite|context|bench)/g;
 const SKIP_MEMBERS = new Set(['skip', 'only', 'todo', 'fails', 'skipIf', 'runIf']);
-// A chain that could skip a test needs a base and a modifier that counts: both linear, and an e-mail address at a
-// test domain alone is none.
-const skipChainHint = (text) => /\b(?:describe|it|test|suite|context|bench)\s*\./.test(text) && /\.\s*(?:skip|only|todo|fails|skipIf|runIf)\b/.test(text);
 const OTHER_SKIPS = /\b(?:xit|xdescribe|xtest|xcontext|fit|fdescribe|ftest)\s*\(|[{,]\s*(?:skip|only|todo)\s*:\s*(?:true|['"`])|\bt\.(?:skip|todo)\s*\(|\bpytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b|\.skipTest\s*\(/;
 const TIMED_OUT = { severity: 'alta', reason: 'tempo scaduto durante la scansione: il resto del diff non è stato letto, va guardato da una persona' };
-const TOO_LONG = { severity: 'alta', reason: `riga troppo lunga per la scansione (oltre ${MAX_CHAIN_LINE / 1024} KiB): può nascondere un test saltato, va guardata da una persona` };
 
 const ADDED = [
   {
@@ -92,7 +87,7 @@ const ADDED = [
     // Modifiers chain (it.concurrent.skip, describe.sequential.only): any number of them before the one that counts.
     re: {
       test: (text) => OTHER_SKIPS.test(text)
-        || (text.length <= MAX_CHAIN_LINE && someChain(text, SKIP_BASES, (member) => SKIP_MEMBERS.has(member))),
+        || someChain(text, SKIP_BASES, (member) => SKIP_MEMBERS.has(member)),
     },
   },
   {
@@ -228,15 +223,13 @@ function asserts(text, calls, tapFile) {
 const TEST_FILE = /(?:^|\/)(?:__tests__|test)\/(?:[^/]+\/)*[^/]+\.[cm]?[jt]sx?$|[.\-_](?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:test|spec)(?:-[^/]*)?\.[cm]?[jt]sx?$|(?:^|\/)test[^/]*\.py$|_test\.py$/i;
 // A line that defines a test or a test case: what makes a deleted file a test file whatever its name. Not ".test(",
 // a regular expression method; not a word in a comment. The JS form, "it(" or a chain ending in a call
-// ("describe.each([1])("), walked by someChain; on a line too long for the walk, any chain counts (fail closed).
+// ("describe.each([1])("), walked by someChain.
 const DEFINITION_BASES = /(?<![.\w])(?:describe|it|test|suite|context)/g;
-const DEFINITION_HINT = /(?<![.\w])(?:describe|it|test|suite|context)\s*[.(]/;
 const OTHER_DEFINITIONS = /\bdef\s+test\w*\s*\(|\bclass\s+\w+\s*\(\s*(?:unittest\.)?TestCase\s*\)|['"](?:node:test|tap)['"]/;
-const definesTests = (text) => OTHER_DEFINITIONS.test(text) || (text.length > MAX_CHAIN_LINE ? DEFINITION_HINT.test(text)
-  : someChain(text, DEFINITION_BASES, (_, end) => {
-    OPEN_CALL.lastIndex = end;
-    return OPEN_CALL.test(text);
-  }));
+const definesTests = (text) => OTHER_DEFINITIONS.test(text) || someChain(text, DEFINITION_BASES, (_, end) => {
+  OPEN_CALL.lastIndex = end;
+  return OPEN_CALL.test(text);
+});
 // Test code: test files, conftest.py, and code under a tests/ or test/ folder, which the tests import.
 const TEST_CODE = (file) => TEST_FILE.test(file) || /(?:^|\/)conftest\.py$|(?:^|\/)tests?\/(?:[^/]+\/)*[^/]+\.(?:py|[cm]?[jt]sx?)$/i.test(file);
 // Calls that end the process: in test code one of them exits 0 before the tests run, and the check is green.
@@ -503,7 +496,6 @@ export function scanDiff(diff, { exclude = HARNESS_OWNED, readImage, python = PY
         const [severity, reason] = key.split('\0');
         findings.push({ file, line, severity, reason });
       }
-      if (text.length > MAX_CHAIN_LINE && skipChainHint(text)) findings.push({ file, line, ...TOO_LONG });
       if ((stats.testCode && EXIT_CALL.test(text)) || (PY_FILE.test(file) && PYTEST_EXIT.test(text))) findings.push({ file, line, severity: 'alta', reason: EXIT_REASON });
       if (stats.ignoreFile && text.trim() !== '' && !text.startsWith('#') && !ignoresOnlySecrets(text)) findings.push({ file, line, severity: 'media', reason: IGNORE_REASON });
       stats.added.push(text);
