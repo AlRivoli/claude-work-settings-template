@@ -140,6 +140,32 @@ test('setup: refuses main, a dirty tree and a layer without its prerequisites', 
   assert.equal(git(fresh, 'status', '--porcelain').stdout, '', 'a refused layer wrote something');
 });
 
+// Field test B1: .claude/ in a shared .git/info/exclude. The harness files must be tracked: an ignored path is
+// staged with -f (and keeps its executable bit), and a file a broken run left on disk but untracked is staged again.
+test('setup: harness files ignored by info/exclude are still staged, executable bit included; a re-run stages leftovers', (t) => {
+  const repo = project(t, NODE_REPO);
+  fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '.claude/\n.githooks/\n');
+  for (const n of [2, 3, 8]) {
+    const r = apply(repo, n);
+    assert.equal(r.status, 0, `S${n}: ${r.stderr}`);
+    if (n !== 3) assert.match(r.stdout, /ignorat/, `S${n} says the files are ignored and staged anyway`);
+    assert.equal(commit(repo, n).status, 0, `S${n} left nothing to commit`);
+  }
+  const tracked = git(repo, 'ls-files').stdout.split('\n');
+  for (const rel of ['.claude/harness.json', '.claude/hooks/lib.mjs', '.claude/hooks/pre-commit.mjs']) assert.ok(tracked.includes(rel), rel);
+  assert.match(git(repo, 'ls-files', '-s', '.githooks/pre-commit').stdout, /^100755 /, 'pre-commit must be executable');
+
+  // What the old script left behind: written, ignored, never staged. The re-run must not call it "invariato".
+  const leftover = project(t, NODE_REPO);
+  fs.appendFileSync(path.join(leftover, '.git', 'info', 'exclude'), '.claude/\n');
+  write(leftover, '.claude/hooks/lib.mjs', fs.readFileSync(path.join(ASSETS, 'claude', 'hooks', 'lib.mjs'), 'utf8'));
+  const r = apply(leftover, 2);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /\.claude\/hooks\/lib\.mjs/);
+  assert.equal(git(leftover, 'ls-files', '.claude/hooks/lib.mjs').stdout.trim(), '.claude/hooks/lib.mjs', 'the leftover is staged');
+  assert.match(r.stdout, /commit: /);
+});
+
 test('setup: a Python-only repo gets check.py and never a Node command', (t) => {
   const repo = project(t, { 'pyproject.toml': '[project]\nname = "demo"\n[dependency-groups]\ndev = ["ruff", "pytest", "mypy"]\n', '.gitlab-ci.yml.keep': '' });
   for (const n of [2, 3]) {

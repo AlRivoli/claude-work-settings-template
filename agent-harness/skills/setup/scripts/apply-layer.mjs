@@ -411,7 +411,11 @@ export function applyLayer(layer, { repo, profile, ci, dryRun = false }) {
   const ctx = { repo, facts, config, notes: [], profile, ci };
   const report = [];
   const changed = [];
-  for (const item of plan(layer, ctx)) {
+  const items = plan(layer, ctx);
+  // A file on disk that git does not track (an ignored path, a run that stopped before `git add`) is not in place:
+  // the clean-tree check cannot see an ignored one, so it is staged here rather than reported as unchanged.
+  const tracked = new Set(git(repo, ['ls-files', '-z', '--', ...items.map((i) => i.rel)]).stdout.split('\0').filter(Boolean));
+  for (const item of items) {
     const file = path.join(repo, ...item.rel.split('/'));
     // Compared without CR: a Windows checkout with autocrlf is not a change. A raw edit keeps the file's own line endings.
     const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
@@ -421,15 +425,25 @@ export function applyLayer(layer, { repo, profile, ci, dryRun = false }) {
     else if (item.kind === 'owned') next = item.content();
     else next = item.change(current);
     if (current !== null && next === current) {
-      report.push(`= ${item.kind === 'keep' ? 'presente, non lo tocco' : 'invariato'}  ${item.rel}`);
-      continue;
+      if (tracked.has(item.rel)) {
+        report.push(`= ${item.kind === 'keep' ? 'presente, non lo tocco' : 'invariato'}  ${item.rel}`);
+        continue;
+      }
+      report.push(`+ da tracciare (sul disco, non in git)  ${item.rel}`);
+    } else {
+      report.push(`${current === null ? '+ creato' : '~ aggiornato'}  ${item.rel}`);
+      if (!dryRun) writeInside(repo, item.rel, next, item.mode);
     }
-    report.push(`${current === null ? '+ creato' : '~ aggiornato'}  ${item.rel}`);
-    if (!dryRun) writeInside(repo, item.rel, next, item.mode);
     changed.push(item);
   }
+  if (changed.length > 0) {
+    // The harness files must be tracked, whatever ignores them (.gitignore, .git/info/exclude, the global ignore):
+    // the Stop reads only the project's .gitignore files, and an untracked hook is not in the commit or in CI.
+    const ignored = git(repo, ['check-ignore', '--', ...changed.map((c) => c.rel)]).stdout.split('\n').filter(Boolean);
+    if (ignored.length > 0) ctx.notes.push(`ignorati da git ma file dell'harness, da tracciare: ${ignored.join(', ')}. Li metto in stage con git add -f; dopo il commit git li segue comunque`);
+  }
   if (!dryRun && changed.length > 0) {
-    const add = git(repo, ['add', '--', ...changed.map((c) => c.rel)]);
+    const add = git(repo, ['add', '-f', '--', ...changed.map((c) => c.rel)]);
     if (add.status !== 0) throw new Refusal('git add non è riuscito.');
     for (const c of changed.filter((i) => i.mode)) git(repo, ['update-index', '--chmod=+x', '--', c.rel]);
   }
