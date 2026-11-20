@@ -355,6 +355,20 @@ test('stop: a weakening or a protected change committed during the session still
   assert.match(fs.readFileSync(baseOf(repo, id, env.TMP), 'utf8'), /^[0-9a-f]{40,64}$/);
 });
 
+// Without a private folder no base can be recorded: never a block of its own (the counters are gone too), but said.
+test('stop: when the session base cannot be recorded, the Stop says so to the human and in a block', (t) => {
+  const repo = makeRepo(t);
+  const notAFolder = write(tempDir(t, 'agent-harness-tmp-'), 'file', 'x');
+  const env = isolated(notAFolder);
+  const clean = stop(repo, { env });
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.match(JSON.parse(clean.stdout).systemMessage, /base della sessione non si può registrare[\s\S]*commit della sessione non sono confrontati/);
+  write(repo, 'src/a.test.ts', `${'it'}.only('x', () => {});\n`);
+  const blocked = stop(repo, { env });
+  assert.equal(blocked.status, 2, blocked.stderr);
+  assert.match(blocked.stderr, /src\/a\.test\.ts:1[\s\S]*base della sessione non si può registrare/);
+});
+
 test('stop: before any base is recorded, commits since the merge-base with the upstream are compared', (t) => {
   const repo = makeRepo(t);
   git(repo, 'branch', 'base-branch');

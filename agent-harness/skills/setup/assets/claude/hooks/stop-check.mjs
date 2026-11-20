@@ -9,8 +9,9 @@
 // The counter lives outside the repo, one file per session; rewriting it can only bring the RED message forward.
 // Giving up RED also appends a line without content to stop-rosso.log next to the counters, for unattended runs.
 // The unattended skip (two consents) skips only the check: the git scans, which take seconds, still block.
-// The session base is the HEAD recorded at the first Stop of the session, written once next to the counters and never
-// moved: what the agent commits later is still compared. Before it exists, the merge-base with the upstream.
+// The session base is recorded at the first Stop of the session, next to the counters: the merge-base with the
+// upstream when there is one (it also covers what the first turn committed), else HEAD. Written once, never moved by a
+// later turn: what the agent commits is still compared.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -180,7 +181,8 @@ function recordBase(file, sha) {
  * The recorded session base when it is still behind HEAD. History rewritten under it: the merge-base of the two, or
  * with the upstream, and a problem (blocking): never a silent pass. No base yet: the merge-base with the upstream
  * (covers what the first turn committed), else HEAD, recorded for the next turns. Without the private folder nothing
- * is recorded and every Stop starts from the upstream or HEAD, as before the session base existed.
+ * is recorded and every Stop starts from the upstream or HEAD, as before the session base existed: not a block (the
+ * counters are gone too, it would never let go), but a `note` for the human.
  */
 function sessionBase(sessionId, head) {
   const file = sessionFile(sessionId, 'base');
@@ -189,7 +191,8 @@ function sessionBase(sessionId, head) {
   if (recorded === null) {
     const base = upstream() ?? head;
     if (file) recordBase(file, base);
-    return { base, problem: null };
+    const from = base === head ? 'HEAD, e i commit della sessione non sono confrontati' : 'il merge-base con l\'upstream';
+    return { base, problem: null, note: file ? null : `la base della sessione non si può registrare (la cartella dei contatori non è utilizzabile): lo Stop confronta da ${from}.` };
   }
   const known = recorded !== '' && commitOf(recorded) === recorded;
   if (known && git(['merge-base', '--is-ancestor', recorded, head]).status === 0) return { base: recorded, problem: null };
@@ -242,11 +245,15 @@ function localSettingsSwitches() {
   return [...(value?.disableAllHooks === true ? ['disableAllHooks'] : []), ...env.filter((k) => STEERING_ENV.test(k)).map((k) => `env.${k}`)];
 }
 
+// What the human should know about the session base even when nothing blocks (sessionBase).
+let baseNote = null;
+
 /** Every reason to block, as text for the model; empty when the turn may end. */
 function problems(config, skipCheck, sessionId) {
   const found = [];
   const head = commitOf('HEAD');
-  const { base, problem } = head ? sessionBase(sessionId, head) : { base: null, problem: null };
+  const { base, problem, note } = head ? sessionBase(sessionId, head) : { base: null, problem: null };
+  baseNote = note ?? null;
   if (problem) found.push(problem);
   const since = base === head ? 'HEAD' : `HEAD o dalla base della sessione (${base?.slice(0, 12)}, commit compresi)`;
   const changed = base && changedFiles(base);
@@ -306,6 +313,7 @@ try {
 const file = counterFile(String(hook.session_id ?? ''));
 if (found.length === 0) {
   if (file) fs.rmSync(file, { force: true });
+  if (baseNote) console.log(JSON.stringify({ systemMessage: `agent-harness: ${baseNote}` }));
   process.exit(0);
 }
 const max = config?.stop.maxAttempts ?? 3;
@@ -319,5 +327,5 @@ if (attempts > max) {
   process.exit(0);
 }
 writeAttempts(file, attempts);
-say(`agent-harness: non puoi chiudere il turno (tentativo ${attempts} di ${max}).\n\n${found.join('\n\n')}`);
+say(`agent-harness: non puoi chiudere il turno (tentativo ${attempts} di ${max}).\n\n${[...found, ...(baseNote ? [`Nota: ${baseNote}`] : [])].join('\n\n')}`);
 process.exit(2);
