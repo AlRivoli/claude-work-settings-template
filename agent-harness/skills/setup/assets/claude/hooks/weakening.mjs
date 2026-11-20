@@ -93,9 +93,9 @@ const ADDED = [
   {
     severity: 'media',
     reason: 'controllo di lint, di tipi o di copertura spento',
-    // Any pyright or mypy file comment ("# pyright: basic", "# mypy: disable-error-code=..."), but "# pyright: strict",
+    // Any pyright or mypy file comment ("# pyright: basic", "# mypy: disable-error-code=..."), but a bare "# pyright: strict",
     // which only tightens; c8 and v8 coverage hints alike.
-    re: /eslint-disable|oxlint-disable|biome-ignore|@ts-(?:ignore|nocheck|expect-error)|#\s*noqa\b|#\s*type:\s*ignore|#\s*pyright:\s*(?!strict\b)\w|#\s*mypy:\s*\w|#\s*ruff:\s*noqa|istanbul\s+ignore|[cv]8\s+ignore|#\s*pragma:\s*no\s*cover/,
+    re: /eslint-disable|oxlint-disable|biome-ignore|@ts-(?:ignore|nocheck|expect-error)|#\s*noqa\b|#\s*type:\s*ignore|#\s*pyright:\s*(?!strict\s*(?:#|$))\S|#\s*mypy:\s*\w|#\s*ruff:\s*noqa|istanbul\s+ignore|[cv]8\s+ignore|#\s*pragma:\s*no\s*cover/,
   },
   { severity: 'alta', reason: 'gate della CI reso non bloccante', re: /continue-on-error:\s*true|allow_failure:\s*true|--passWithNoTests|--pass-with-no-tests/ },
   {

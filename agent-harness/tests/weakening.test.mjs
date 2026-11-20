@@ -392,7 +392,9 @@ test('weakening: pyright and mypy file comments and v8 ignore hints are found; a
     ['src/a.py', `# ${'mypy'}: ignore-errors`], ['src/a.ts', `/* ${'v8'} ignore next */`], ['src/a.ts', `/* ${'v8'} ignore start */`]]) {
     assert.deepEqual(reasons(diff(file, [`+${line}`])), [`${file}:1 ${off}`], line);
   }
-  assert.deepEqual(reasons(diff('src/a.py', [`# ${'pyright'}: strict`].map((l) => `+${l}`))), []);
+  for (const line of [`# ${'pyright'}: strict`, `#${'pyright'}:strict  `, `# ${'pyright'}: strict # tighter`]) assert.deepEqual(reasons(diff('src/a.py', [`+${line}`])), [], line);
+  // Gate LOW-2: "strict" followed by a rule switched off loosens the check.
+  assert.deepEqual(reasons(diff('src/a.py', [`+# ${'pyright'}: strict, reportPrivateUsage=false`])), [`src/a.py:1 ${off}`]);
 });
 
 test('weakening: ordinary code, harness files and a removed SQL comment are not findings', () => {
