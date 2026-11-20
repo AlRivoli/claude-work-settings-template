@@ -652,8 +652,9 @@ test('stop: an ignored settings.local.json blocks only when it switches the hook
     assert.ok(!r.stderr.includes('/tmp/fake') && !r.stderr.includes('--require'), 'values are not echoed');
   }
   // L-1: NODE_TEST_CONTEXT makes "node --test" report to a parent that is not there; PYTHONUSERBASE moves the user
-  // site, which the check's Python steps (run without -I) import from.
-  for (const name of ['NODE_TEST_CONTEXT', 'PYTHONUSERBASE']) {
+  // site, which the check's Python steps (run without -I) import from. TEMP, TMP, TMPDIR, XDG_RUNTIME_DIR, HOME and
+  // USERPROFILE move the folder of the counters and the session base: a new folder starts from HEAD again.
+  for (const name of ['NODE_TEST_CONTEXT', 'PYTHONUSERBASE', 'TEMP', 'TMP', 'TMPDIR', 'XDG_RUNTIME_DIR', 'HOME', 'USERPROFILE']) {
     local({ env: { [name]: 'x' } });
     const r = stop(repo);
     assert.equal(r.status, 2, name);

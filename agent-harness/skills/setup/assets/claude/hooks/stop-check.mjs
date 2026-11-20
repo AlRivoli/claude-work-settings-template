@@ -246,8 +246,9 @@ function ignoredProtected(rules) {
   });
 }
 
-// Variables that change what the hooks and the check load or run, or which repository git reads.
-const STEERING_ENV = /^(?:HARNESS_NO_STOP_CHECK|NODE_OPTIONS|NODE_PATH|PATH|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|PYTHONCASEOK|PYTHONUSERBASE|NODE_TEST_CONTEXT|PYTEST_ADDOPTS|PYTEST_PLUGINS|MYPYPATH|COVERAGE_\w+|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_\w+|GIT_(?:DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|EXEC_PATH|CONFIG\w*))$/i;
+// Variables that change what the hooks and the check load or run, which repository git reads, or where the counters
+// and the session base live (stopCounterDir): a new folder would start the session from HEAD again.
+const STEERING_ENV = /^(?:HARNESS_NO_STOP_CHECK|NODE_OPTIONS|NODE_PATH|PATH|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|PYTHONCASEOK|PYTHONUSERBASE|NODE_TEST_CONTEXT|TEMP|TMP|TMPDIR|XDG_RUNTIME_DIR|HOME|USERPROFILE|PYTEST_ADDOPTS|PYTEST_PLUGINS|MYPYPATH|COVERAGE_\w+|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_\w+|GIT_(?:DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|EXEC_PATH|CONFIG\w*))$/i;
 
 /**
  * What .claude/settings.local.json switches off or steers, by key name only, never a value. Claude Code writes the
