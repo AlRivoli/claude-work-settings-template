@@ -73,6 +73,6 @@ Riporta tre cose e basta:
 
 - la riga di riepilogo dello script;
 - i FAIL ad alta priorità, uno per riga;
-- gli strati da applicare.
+- gli strati da applicare: `strati_mancanti` dello stato, cioè gli strati con un FAIL che non sono ancora nel repo. Un FAIL su uno strato già applicato riguarda il progetto: rilanciare setup non lo cambia, lo dici come FAIL e basta.
 
 Il dettaglio sta nel report.

@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveProgram } from '../../setup/assets/claude/hooks/lib.mjs';
+import { SETTINGS_FRAGMENTS, hookEntries } from '../../setup/scripts/apply-layer.mjs';
 
 const CORE_QUESTIONS = 46;
 const EXTENSIONS = 7;
@@ -170,7 +171,44 @@ function validate(entries, text, checklist, today) {
   return { answers, date: iso, extensionIds };
 }
 
-function summarize({ answers, date, extensionIds }, commit) {
+/**
+ * True when a layer is already in the repo, read from its files only (no hook, no check runs here). A FAIL on a
+ * question of an applied layer is about the project, and running setup again would not change it: verify judges
+ * whether the layer works. S4-S7: their fixed hook command is registered in .claude/settings.json.
+ */
+function layerApplied(repo, layer) {
+  const has = (rel) => fs.existsSync(path.join(repo, ...rel.split('/')));
+  const text = (rel) => (has(rel) ? fs.readFileSync(path.join(repo, ...rel.split('/')), 'utf8') : '');
+  const json = (rel) => {
+    try {
+      return JSON.parse(text(rel).replace(/^﻿/, ''));
+    } catch {
+      return null;
+    }
+  };
+  if (SETTINGS_FRAGMENTS[layer]) {
+    const registered = hookEntries(json('.claude/settings.json'));
+    // As verify reads it: the matcher names at least the layer's tools.
+    const covers = (matcher, want) => (want ?? '').split('|').filter(Boolean).every((tool) => matcher.split('|').map((s) => s.trim()).includes(tool));
+    return Object.entries(SETTINGS_FRAGMENTS[layer].hooks).every(([event, entries]) => entries.every((want) => registered.some((h) => h.event === event
+      && covers(h.matcher, want.matcher) && h.command === want.hooks[0].command)));
+  }
+  switch (layer) {
+    case 1: return has('AGENTS.md') && /^@AGENTS\.md\s*$/m.test(text('CLAUDE.md'));
+    case 2: return has('.claude/harness.json');
+    case 3: {
+      const file = json('.claude/harness.json')?.check?.file;
+      return typeof file === 'string' && !file.split('/').includes('..') ? has(file) : has('scripts/check.mjs') || has('scripts/check.py');
+    }
+    case 8: return has('.githooks/pre-commit') && has('.claude/hooks/pre-commit.mjs');
+    case 9: return has('.github/workflows/harness.yml') || has('.gitlab-ci.yml');
+    case 10: return has('.claude/agents/adversarial-reviewer.md') && has('.claude/commands/adversarial-review.md');
+    case 11: return has('docs/harness-log.md') && /^## Quando sbagli\s*$/m.test(text('AGENTS.md'));
+    default: return false;
+  }
+}
+
+function summarize({ answers, date, extensionIds }, commit, applied = () => false) {
   const core = [...answers].filter(([id]) => !id.startsWith('E')).map(([, answer]) => answer);
   const extensions = extensionIds.filter((id) => answers.has(id)).map((id) => answers.get(id));
   const count = (list, status) => list.filter((a) => a.status === status).length;
@@ -187,7 +225,8 @@ function summarize({ answers, date, extensionIds }, commit) {
     estensioni_pass: count(extensions, 'PASS'),
     // N/A extensions cannot apply to this repo: they do not count against it.
     estensioni_totale: extensions.length - count(extensions, 'N/A'),
-    strati_mancanti: [...new Set(failed.map((a) => a.layer))].sort((a, b) => a - b),
+    // A layer with a FAIL that is not in place yet: the ones setup proposes.
+    strati_mancanti: [...new Set(failed.map((a) => a.layer))].filter((n) => !applied(n)).sort((a, b) => a - b),
   };
 }
 
@@ -268,7 +307,7 @@ export function run(argv, today = localToday()) {
   if (!fs.existsSync(options.repo) || !fs.statSync(options.repo).isDirectory()) throw new Refusal(`"${options.repo}" non è una cartella.`);
   const repo = fs.realpathSync(options.repo);
   const text = readReport(repo, options.report);
-  const status = summarize(validate(parseEntries(text), text, readChecklist(), today), shortCommit(repo));
+  const status = summarize(validate(parseEntries(text), text, readChecklist(), today), shortCommit(repo), (layer) => layerApplied(repo, layer));
   const json = `${JSON.stringify(status, null, 2)}\n`;
   const problems = checkStatusText(json, today);
   if (problems.length > 0) throw new Refusal(`Lo stato calcolato non rispetta il contratto, non lo scrivo:\n- ${problems.join('\n- ')}`);

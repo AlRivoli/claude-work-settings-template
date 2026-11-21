@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { checkStatusText, localToday, readChecklist } from '../skills/audit/scripts/write-status.mjs';
+import { SETTINGS_FRAGMENTS, mergeSettings } from '../skills/setup/scripts/apply-layer.mjs';
 import { WRITE_STATUS, git, tempDir } from './helpers.mjs';
 
 const CHECKLIST = readChecklist();
@@ -85,6 +86,27 @@ test('status: a report with a BOM is read; the short commit of a git repo is kep
   fs.writeFileSync(path.join(fx.repo, 'AI-READINESS.md'), report({ bom: true }));
   assert.equal(run(fx.repo).status, 0);
   assert.match(readStatus(fx).commit, /^[0-9a-f]{7,40}$/);
+});
+
+// Field test B8: after setup the audit FAILs that are about the project (no knip, no feature flags) proposed again
+// the layers already applied. A layer in place is never missing; one with a FAIL and not in place still is.
+test('status: a layer already applied is not missing, even with a FAIL on one of its questions', (t) => {
+  const fx = makeDir(t);
+  const firstOf = (layer) => Object.keys(CHECKLIST).find((id) => !id.startsWith('E') && CHECKLIST[id].layer === layer);
+  const failing = [1, 3, 4, 7, 11].map(firstOf);
+  fs.writeFileSync(path.join(fx.repo, 'AI-READINESS.md'), report({ overrides: Object.fromEntries(failing.map((id) => [id, { stato: 'FAIL' }])) }));
+  assert.equal(run(fx.repo).status, 0);
+  assert.deepEqual(readStatus(fx).strati_mancanti, [1, 3, 4, 7, 11], 'nothing applied: every layer with a FAIL is missing');
+
+  // S1, S4 and S11 in place; S7's guard is registered on writes only, which is S4's hook, not S7's.
+  fs.writeFileSync(path.join(fx.repo, 'AGENTS.md'), '# AGENTS.md\n\n## Quando sbagli\n\nUna riga nel registro.\n');
+  fs.writeFileSync(path.join(fx.repo, 'CLAUDE.md'), '@AGENTS.md\n');
+  fs.mkdirSync(path.join(fx.repo, 'docs'));
+  fs.writeFileSync(path.join(fx.repo, 'docs', 'harness-log.md'), '# Registro\n');
+  fs.mkdirSync(path.join(fx.repo, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(fx.repo, '.claude', 'settings.json'), JSON.stringify(mergeSettings({}, SETTINGS_FRAGMENTS[4]), null, 2));
+  assert.equal(run(fx.repo).status, 0);
+  assert.deepEqual(readStatus(fx).strati_mancanti, [3, 7]);
 });
 
 test('status: never copies names, emails or paths from the report', (t) => {
