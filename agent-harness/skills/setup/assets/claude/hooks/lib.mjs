@@ -37,6 +37,7 @@ const TOP_KEYS = new Set(['$comment', 'version', 'profiles', 'ci', 'check', 'fil
 // A program is a bare name: no path separator, no drive colon, never an option.
 const PROGRAM_NAME = /^[A-Za-z0-9][\w.+-]{0,63}$/;
 const FILE_PLACEHOLDER = '{file}';
+const CHECK_FILE = /\.(?:mjs|cjs|js|py|sh)$/i;
 
 /** A problem with the configuration: the hooks fail closed and say what to fix. */
 export class ConfigError extends Error {
@@ -101,6 +102,11 @@ export function validateConfig(raw) {
   else {
     checkArgv(raw.check.argv, 'check.argv', problems, false);
     checkRelPath(raw.check.file, 'check.file', problems);
+    // setup writes and stages it, and it is a protection glob: a script, never a glob nor a secret's name.
+    const base = typeof raw.check.file === 'string' ? canonical(path.posix.basename(raw.check.file)) : '';
+    if (base && (!CHECK_FILE.test(raw.check.file) || /[*?[\]{}!]/.test(raw.check.file) || isEnvSecret(base) || isKeyFile(base))) {
+      problems.push('check.file: uno script .mjs, .cjs, .js, .py o .sh, senza caratteri di glob né il nome di un segreto');
+    }
     // Set by a person: how many tests a Python test step must run to count as proof (default 1).
     if (raw.check.minTests !== undefined && !isInt(raw.check.minTests, 1, 1_000_000)) problems.push('check.minTests: intero da 1 a 1000000');
   }

@@ -14,7 +14,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  HOOK_TIMEOUT_S, KEY_NAMES, OWN_SCRIPTS, PACKAGE_MANAGERS, STATUS_FILE, expandBraces, globMatch, protectionRules, resolveProgram, scriptsAround, validateConfig,
+  HOOK_TIMEOUT_S, KEY_NAMES, OWN_SCRIPTS, PACKAGE_MANAGERS, STATUS_FILE, canonical, expandBraces, globMatch, isEnvSecret, isKeyFile, protectionRules, resolveProgram, scriptsAround,
+  validateConfig,
 } from '../assets/claude/hooks/lib.mjs';
 
 const ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
@@ -669,6 +670,19 @@ function writeInside(repo, rel, content, mode) {
   if (mode && process.platform !== 'win32') fs.chmodSync(target, mode);
 }
 
+/** True for a path whose name is a .env file with secrets or a private key: setup never writes nor stages one. */
+export const isSecretPath = (rel) => {
+  const base = canonical(path.posix.basename(rel));
+  return isEnvSecret(base) || isKeyFile(base);
+};
+
+/** The paths a git listing prints, one per line; a Refusal when git fails (check-ignore exits 1 when none is ignored). */
+function gitPaths(repo, args) {
+  const r = git(repo, args);
+  if (r.status !== 0 && !(args.includes('check-ignore') && r.status === 1)) throw new Refusal(`git ${args.find((a) => !a.startsWith('-'))} non risponde: niente scritto.`);
+  return new Set(r.stdout.split(args.includes('-z') ? '\0' : '\n').filter(Boolean));
+}
+
 export function applyLayer(layer, { repo, profile, ci, dryRun = false, replaceEnvDeny = false }) {
   repo = fs.realpathSync.native(repo);
   preconditions(repo);
@@ -692,10 +706,14 @@ export function applyLayer(layer, { repo, profile, ci, dryRun = false, replaceEn
   if (foreign && items.some((i) => i.rel.startsWith('.claude/'))) throw new Refusal(foreign);
   const ignore = prettierIgnore(ctx, items);
   if (ignore) items.push(ignore);
-  // A file on disk that git does not track (an ignored path, a run that stopped before `git add`) is not in place:
-  // the clean-tree check cannot see an ignored one, so it is staged here rather than reported as unchanged.
-  const tracked = new Set(git(repo, ['ls-files', '-z', '--', ...items.map((i) => i.rel)]).stdout.split('\0').filter(Boolean));
-  for (const item of items) {
+  // Every check before anything is written. The configuration names the check file: never a secret's name.
+  const secret = items.find((i) => isSecretPath(i.rel));
+  if (secret) throw new Refusal(`${secret.rel} ha il nome di un segreto (.env, chiave privata): setup non lo scrive e non lo mette in stage.`);
+  const rels = items.map((i) => i.rel);
+  // Pathspecs read literally; check-ignore takes plain paths and refuses the option. It never reports a tracked file.
+  const tracked = gitPaths(repo, ['--literal-pathspecs', 'ls-files', '-z', '--', ...rels]);
+  const ignored = gitPaths(repo, ['check-ignore', '--', ...rels]);
+  const planned = items.map((item) => {
     const file = path.join(repo, ...item.rel.split('/'));
     // Compared without CR: a Windows checkout with autocrlf is not a change. A raw edit keeps the file's own line endings.
     const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
@@ -704,28 +722,43 @@ export function applyLayer(layer, { repo, profile, ci, dryRun = false, replaceEn
     if (item.kind === 'keep') next = current ?? item.content();
     else if (item.kind === 'owned') next = item.content();
     else next = item.change(current);
-    if (current !== null && next === current) {
-      if (tracked.has(item.rel)) {
-        report.push(`= ${item.kind === 'keep' ? 'presente, non lo tocco' : 'invariato'}  ${item.rel}`);
+    return { ...item, current, next };
+  });
+  // git add -f only for the harness's own files and those this run creates. An existing file that git ignores and
+  // does not track (a private CLAUDE.md in .git/info/exclude, a .env) is the repo's: not edited, not staged.
+  const repoIgnored = planned.filter((p) => p.current !== null && p.kind !== 'owned' && ignored.has(p.rel)).map((p) => p.rel);
+  if (repoIgnored.length > 0) {
+    throw new Refusal([
+      `${repoIgnored.join(', ')}: il file esiste ma git lo ignora e non lo traccia (.gitignore, .git/info/exclude o l'ignore globale). Lo strato lo modificherebbe e lo metterebbe in stage con git add -f: non scrivo niente.`,
+      'Se deve entrare nel repo, rileggilo e traccialo tu (git add -f <file>, poi commit); se è privato, spostalo (per le note personali c\'è CLAUDE.local.md). Poi rilancia lo strato.',
+    ].join('\n'));
+  }
+  for (const p of planned) {
+    if (p.current !== null && p.next === p.current) {
+      // A file on disk that git does not track (a run that stopped before `git add`) is not in place yet.
+      if (tracked.has(p.rel)) {
+        report.push(`= ${p.kind === 'keep' ? 'presente, non lo tocco' : 'invariato'}  ${p.rel}`);
         continue;
       }
-      report.push(`+ da tracciare (sul disco, non in git)  ${item.rel}`);
+      report.push(`+ da tracciare (sul disco, non in git)  ${p.rel}`);
     } else {
-      report.push(`${current === null ? '+ creato' : '~ aggiornato'}  ${item.rel}`);
-      if (!dryRun) writeInside(repo, item.rel, next, item.mode);
+      report.push(`${p.current === null ? '+ creato' : '~ aggiornato'}  ${p.rel}`);
+      if (!dryRun) writeInside(repo, p.rel, p.next, p.mode);
     }
-    changed.push(item);
+    changed.push(p);
   }
-  if (changed.length > 0) {
-    // The harness files must be tracked, whatever ignores them (.gitignore, .git/info/exclude, the global ignore):
-    // the Stop reads only the project's .gitignore files, and an untracked hook is not in the commit or in CI.
-    const ignored = git(repo, ['check-ignore', '--', ...changed.map((c) => c.rel)]).stdout.split('\n').filter(Boolean);
-    if (ignored.length > 0) ctx.notes.push(`ignorati da git ma file dell'harness, da tracciare: ${ignored.join(', ')}. Li metto in stage con git add -f; dopo il commit git li segue comunque`);
-  }
-  if (!dryRun && changed.length > 0) {
-    const add = git(repo, ['add', '-f', '--', ...changed.map((c) => c.rel)]);
-    if (add.status !== 0) throw new Refusal('git add non è riuscito.');
-    for (const c of changed.filter((i) => i.mode)) git(repo, ['update-index', '--chmod=+x', '--', c.rel]);
+  // The harness files must be tracked, whatever ignores them (.gitignore, .git/info/exclude, the global ignore): the
+  // Stop reads only the project's .gitignore files, and an untracked hook is not in the commit or in CI.
+  const forced = changed.filter((c) => c.kind === 'owned' || c.current === null);
+  const forcedIgnored = forced.filter((c) => ignored.has(c.rel)).map((c) => c.rel);
+  if (forcedIgnored.length > 0) ctx.notes.push(`ignorati da git ma file dell'harness, da tracciare: ${forcedIgnored.join(', ')}. Li metto in stage con git add -f; dopo il commit git li segue comunque`);
+  if (!dryRun) {
+    for (const [flags, list] of [[['-f'], forced], [[], changed.filter((c) => !forced.includes(c))]]) {
+      if (list.length === 0) continue;
+      const add = git(repo, ['--literal-pathspecs', 'add', ...flags, '--', ...list.map((c) => c.rel)]);
+      if (add.status !== 0) throw new Refusal('git add non è riuscito.');
+    }
+    for (const c of changed.filter((i) => i.mode)) git(repo, ['--literal-pathspecs', 'update-index', '--chmod=+x', '--', c.rel]);
   }
   return { report, notes: ctx.notes, changed: changed.map((c) => c.rel), commit: changed.length > 0 ? LAYERS[layer].commit : null };
 }

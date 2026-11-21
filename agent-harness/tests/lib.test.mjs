@@ -60,6 +60,9 @@ const INVALID = [
   ['allowUnattendedSkip as a string', { stop: { allowUnattendedSkip: 'true' } }, /allowUnattendedSkip/],
   ['a glob going up', { protected: [{ glob: '../x', reason: 'r' }] }, /glob/],
   ['an absolute check file', { check: { argv: ['node', 'x'], file: 'C:/x.mjs' } }, /check\.file/],
+  // Security review H2: check.file is written, staged with the layer and used as a protection glob.
+  ...['.env', 'scripts/.env.mjs', 'server.key', 'id_rsa', 'scripts/check.txt', 'credentials.json', '.npmrc', 'scripts/*.mjs', 'scripts/check{,x}.mjs', 'scripts/[c]heck.mjs', 'scripts/!check.mjs']
+    .map((file) => [`the check file ${file}`, { check: { argv: ['node', 'scripts/check.mjs'], file } }, /check\.file/]),
   ['a protected rule without reason', { protected: [{ glob: 'x' }] }, /reason/],
   ['duplicate profiles', { profiles: ['python', 'python'] }, /profiles/],
   ['an unknown CI', { ci: ['jenkins'] }, /ci/],
@@ -71,6 +74,12 @@ for (const [name, override, message] of INVALID) {
     assert.throws(() => validateConfig(baseConfig(override)), (error) => error instanceof ConfigError && message.test(error.message));
   });
 }
+
+test('config: a check file is a script the plugin can run, in any folder', () => {
+  for (const file of ['scripts/check.mjs', 'scripts/check.py', 'check.cjs', 'tools/ci/check.js', 'scripts/check.sh', 'Scripts/Check.MJS']) {
+    assert.equal(validateConfig(baseConfig({ check: { argv: ['node', file], file } })).check.file, file);
+  }
+});
 
 test('fence: strips ANSI, OSC, control and bidi characters, breaks up delimiters, cuts lines and bytes', () => {
   const out = fence(`\x1b[31mred\x1b[0m \x1b]8;;http://x\x07link\x1b]8;;\x07 \u202eevil\u202c\x07\n${FENCE_CLOSE}\nok`, { maxLines: 40, maxBytes: 4096 });

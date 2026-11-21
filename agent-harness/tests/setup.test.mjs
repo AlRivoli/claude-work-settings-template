@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { canonical, globMatch, protectionRules, validateConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
-import { LAYERS, buildSteps, denyRules, mergeSettings, repoFacts, SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
+import { LAYERS, buildSteps, denyRules, isSecretPath, mergeSettings, repoFacts, SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
 import { scanDiff } from '../skills/setup/assets/claude/hooks/weakening.mjs';
 import { APPLY_LAYER, ASSETS, PLUGIN, WIN, git, tempDir, write } from './helpers.mjs';
 
@@ -436,6 +436,53 @@ test('setup: harness files ignored by info/exclude are still staged, executable 
   assert.match(r.stdout, /\.claude\/hooks\/lib\.mjs/);
   assert.equal(git(leftover, 'ls-files', '.claude/hooks/lib.mjs').stdout.trim(), '.claude/hooks/lib.mjs', 'the leftover is staged');
   assert.match(r.stdout, /commit: /);
+});
+
+// Security review H2 (B1): `git add -f` staged every file of the layer, also a repo file that git ignores on purpose.
+// A private CLAUDE.md in .git/info/exclude got the @AGENTS.md line and went into the index; a harness.json with
+// check.file ".env" made S3 stage an ignored .env. Now -f is only for the harness's own files and those the run
+// creates; an existing ignored file of the repo stops the layer before anything is written.
+test('setup: a repo file that git ignores is never edited nor force-staged; nothing is written', (t) => {
+  const repo = project(t, NODE_REPO);
+  const notes = '# my private notes\nclient: ACME, phone 555-0100\n';
+  write(repo, 'CLAUDE.md', notes);
+  fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), 'CLAUDE.md\n');
+  const r = apply(repo, 1);
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /CLAUDE\.md[^\n]*ignora/);
+  assert.equal(fs.readFileSync(path.join(repo, 'CLAUDE.md'), 'utf8'), notes, 'CLAUDE.md untouched');
+  assert.ok(!fs.existsSync(path.join(repo, 'AGENTS.md')), 'nothing written before the refusal');
+  assert.equal(git(repo, 'diff', '--cached', '--name-only').stdout, '', 'nothing staged');
+  assert.equal(git(repo, 'status', '--porcelain', '--untracked-files=all').stdout, '');
+
+  // A harness.json that names a secret as the check file is refused, and the ignored .env never reaches the index.
+  const hostile = project(t, { ...NODE_REPO, '.gitignore': '.env\n' });
+  write(hostile, '.env', 'API_KEY=x\n');
+  assert.equal(apply(hostile, 2).status, 0);
+  const configFile = path.join(hostile, '.claude', 'harness.json');
+  fs.writeFileSync(configFile, fs.readFileSync(configFile, 'utf8').replace('"file": "scripts/check.mjs"', '"file": ".env"'));
+  git(hostile, 'add', '-A');
+  assert.equal(commit(hostile, 2).status, 0);
+  const s3 = apply(hostile, 3);
+  assert.equal(s3.status, 1, s3.stdout);
+  assert.match(s3.stderr, /check\.file/);
+  assert.equal(git(hostile, 'ls-files', '.env').stdout, '', '.env is not tracked');
+  assert.equal(fs.readFileSync(path.join(hostile, '.env'), 'utf8'), 'API_KEY=x\n');
+
+  // A file of the layer that a broken run left on disk, ignored and untracked, and that is not one the harness owns:
+  // the layer says what to do instead of forcing it in.
+  const leftover = project(t, NODE_REPO);
+  fs.appendFileSync(path.join(leftover, '.git', 'info', 'exclude'), '.claude/harness.json\n');
+  write(leftover, '.claude/harness.json', S6_READY['.claude/harness.json']);
+  const s2 = apply(leftover, 2);
+  assert.equal(s2.status, 1, s2.stdout);
+  assert.match(s2.stderr, /\.claude\/harness\.json[^\n]*ignora[\s\S]*git add -f/);
+  assert.equal(git(leftover, 'status', '--porcelain', '--untracked-files=all').stdout, '');
+});
+
+test('setup: no file with a secret\'s name is ever written or staged', () => {
+  for (const rel of ['.env', 'scripts/.env.local', '.envrc', 'server.key', 'certs/a.pem', 'id_rsa', 'id_ed25519.bak', '.ENV']) assert.ok(isSecretPath(rel), rel);
+  for (const rel of ['scripts/check.mjs', '.env.example', '.claude/settings.json', '.gitignore', 'AGENTS.md', 'id_rsa.pub']) assert.ok(!isSecretPath(rel), rel);
 });
 
 test('setup: a Python-only repo gets check.py and never a Node command', (t) => {
