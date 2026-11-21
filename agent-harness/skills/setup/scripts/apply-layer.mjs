@@ -314,7 +314,7 @@ function needConfig(ctx) {
 // ----------------------------------------------------------------------------------------------- another harness
 
 // The scripts this plugin installs in .claude/hooks: any other script there is not ours.
-const OUR_HOOK_SCRIPTS = new Set(['lib.mjs', 'guard.mjs', 'file-check.mjs', 'stop-check.mjs', 'weakening.mjs', 'pre-commit.mjs', 'py-shadow.py']);
+export const OUR_HOOK_SCRIPTS = new Set(['lib.mjs', 'guard.mjs', 'file-check.mjs', 'stop-check.mjs', 'weakening.mjs', 'pre-commit.mjs', 'py-shadow.py']);
 const SCRIPT_PATH = /(?:\$\{?CLAUDE_PROJECT_DIR\}?"?[\\/]|(?<=^|[\s"'])(?:\.[\\/])?)((?:[\w.-]+[\\/])*[\w.-]+\.(?:mjs|cjs|js|py|sh))(?=$|[\s"'])/g;
 const IMPORTS_LIB = /\bfrom\s*["']\.\/lib\.mjs["']|\bimport\s*\(\s*["']\.\/lib\.mjs["']/;
 

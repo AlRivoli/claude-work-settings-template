@@ -17,8 +17,9 @@ import { fileURLToPath } from 'node:url';
 import {
   ConfigError, allowedPrograms, canonical, expandBraces, globMatch, isEnvSecret, isInside, loadConfig, protectionRules, resolveProgram, runProgram, sanitize,
 } from '../../setup/assets/claude/hooks/lib.mjs';
+import * as PLUGIN_LIB from '../../setup/assets/claude/hooks/lib.mjs';
 import {
-  ENV_SECRET_NAMES, EXAMPLES, KEY_NAMES, LAYERS, SETTINGS_FRAGMENTS, denyRules, hidesExamples, staleInstructions,
+  ENV_SECRET_NAMES, EXAMPLES, KEY_NAMES, LAYERS, OUR_HOOK_SCRIPTS, SETTINGS_FRAGMENTS, denyRules, hidesExamples, hookEntries, hookScripts, staleInstructions,
 } from '../../setup/scripts/apply-layer.mjs';
 
 class Fatal extends Error {}
@@ -284,6 +285,53 @@ function checkSettings(root, settings, user) {
   if (process.env.HARNESS_NO_STOP_CHECK || Object.hasOwn(settings.env, 'HARNESS_NO_STOP_CHECK') || user.noStopVariable) {
     warn(6, 'HARNESS_NO_STOP_CHECK è nell\'ambiente o in un file di settings: con stop.allowUnattendedSkip lo Stop non controlla niente');
   }
+}
+
+const NAMED_LIB_IMPORT = /\bimport\s*\{([^}]*)\}\s*from\s*["']\.\/lib\.mjs["']/g;
+const EVENT_LAYER = { PreToolUse: 4, PostToolUse: 5, Stop: 6, SubagentStop: 6 };
+
+/** Why a hook script fails on every call, or null. Parsed, never run. */
+function hookScriptProblem(root, script, ourLib) {
+  if (!isRegularFile(root, script)) return `${script} non esiste o non è un file regolare`;
+  if (!/\.(?:mjs|cjs|js)$/.test(script)) return null;
+  // --check only parses the file: no import is loaded, no line of it runs.
+  const r = spawnSync(process.execPath, ['--check', path.join(root, ...script.split('/'))], { cwd: root, shell: false, timeout: 30_000, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] });
+  if (r.status !== 0) return `${script} non passa node --check (errore di sintassi)`;
+  if (!ourLib || path.posix.dirname(script) !== '.claude/hooks') return null;
+  const names = [...(readText(root, script) ?? '').matchAll(NAMED_LIB_IMPORT)]
+    .flatMap((m) => m[1].split(','))
+    .map((spec) => spec.trim().split(/\s+as\s+/)[0].trim())
+    .filter((name) => /^[A-Za-z_$][\w$]*$/.test(name));
+  const missing = [...new Set(names.filter((name) => !Object.hasOwn(PLUGIN_LIB, name)))];
+  return missing.length > 0 ? `${script} importa da ./lib.mjs ${listed(missing)}, che la lib.mjs di agent-harness non esporta: quel nome ora è suo` : null;
+}
+
+/**
+ * Hook commands in the project settings that end in an error on every call: a script that does not exist, a Node
+ * script that does not parse, or one that imports from ./lib.mjs a name that agent-harness's lib.mjs, which took that
+ * file name, does not export. [{ layer, text }], WARNs on the layer of their event. Never runs a hook. The harness's
+ * own scripts are left out: the fixed literal, the file and the copy of the plugin already FAIL them.
+ */
+export function brokenHooks(root) {
+  const out = [];
+  const problems = new Map();
+  const ourLib = (readText(root, '.claude/hooks/lib.mjs') ?? '').startsWith('// agent-harness:');
+  for (const rel of SETTINGS_FILES) {
+    for (const h of hookEntries(readJsonFile(path.join(root, ...rel.split('/'))).value)) {
+      for (const script of hookScripts(h.command)) {
+        if (script.startsWith('.claude/hooks/') && OUR_HOOK_SCRIPTS.has(script.slice('.claude/hooks/'.length))) continue;
+        if (!isInside(root, path.resolve(root, script))) continue;
+        if (!problems.has(script)) problems.set(script, hookScriptProblem(root, script, ourLib));
+        const problem = problems.get(script);
+        if (!problem) continue;
+        // A read guard (Read, Grep, Glob only) is S7's; any other event without a layer of its own goes with S4.
+        const tools = h.matcher.split('|').map((s) => s.trim()).filter(Boolean);
+        const layer = h.event === 'PreToolUse' && tools.length > 0 && tools.every((tool) => ['Read', 'Grep', 'Glob'].includes(tool)) ? 7 : EVENT_LAYER[h.event] ?? 4;
+        out.push({ layer, text: `${rel}: ${h.event}${h.matcher ? ` su ${h.matcher}` : ''} → ${q(h.command, 80)}: ${problem}. Finisce in errore a ogni chiamata: correggilo o togli la registrazione` });
+      }
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------------- S2, S3, S5, S8, S9, S10
@@ -770,6 +818,7 @@ async function verify(start) {
   const settings = readProjectSettings(root);
   const user = readUserSettings();
   checkSettings(root, settings, user);
+  for (const { layer, text } of brokenHooks(root)) warn(layer, text);
   checkPreCommitStatic(root);
   checkReviewerStatic(root);
   let config = null;

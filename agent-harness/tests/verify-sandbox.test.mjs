@@ -1,11 +1,11 @@
 // The temporary copy verify works in: no credential file is copied, and an interrupt removes the copy and its links
-// without touching what they point to.
+// without touching what they point to. Also the checks verify exports that need no adapted repo (brokenHooks).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { makeSandbox, removeSandbox } from '../skills/verify/scripts/verify.mjs';
+import { brokenHooks, makeSandbox, removeSandbox } from '../skills/verify/scripts/verify.mjs';
 import { PLUGIN, makeRepo, tempDir, write } from './helpers.mjs';
 
 const VERIFY = path.join(PLUGIN, 'skills', 'verify', 'scripts', 'verify.mjs');
@@ -22,6 +22,38 @@ test('verify sandbox: credential files never reach the temporary copy', (t) => {
     removeSandbox(box);
   }
   assert.ok(!fs.existsSync(box.base));
+});
+
+// Field test B6: hooks of another harness stayed registered after setup replaced their ./lib.mjs. Every call ended
+// in a SyntaxError at import while S4-S6 passed. A missing script, one that does not parse and one that imports a
+// name lib.mjs no longer has are named, on the layer of their event; a hook that works, and ours, are not.
+test('verify: registered hooks that fail on every call are named, without running them', (t) => {
+  const repo = makeRepo(t, { files: {
+    '.claude/hooks/check-all.mjs': "import { asOutput, loadConfig as load } from './lib.mjs';\nprocess.exit(load ? 0 : 1);\n",
+    '.claude/hooks/broken.mjs': 'export const x = ;\n',
+    '.claude/hooks/fine.mjs': "import { loadConfig } from './lib.mjs';\nconsole.log(typeof loadConfig);\n",
+    '.claude/settings.json': JSON.stringify({ hooks: {
+      Stop: [{ hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR"/.claude/hooks/check-all.mjs' }] }],
+      PostToolUse: [{ matcher: 'Edit|Write', hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/broken.mjs"' }] }],
+      PreToolUse: [
+        { matcher: 'Read|Grep', hooks: [{ type: 'command', command: 'node .claude/hooks/gone.mjs' }] },
+        { matcher: 'Edit|Write', hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/guard.mjs"' }, { type: 'command', command: 'node .claude/hooks/fine.mjs' }] },
+      ],
+    } }),
+    '.claude/settings.local.json': JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'node .claude/hooks/gone.mjs' }] }] } }),
+  } });
+  const found = brokenHooks(repo);
+  const one = (pattern) => {
+    const hits = found.filter((f) => pattern.test(f.text));
+    assert.equal(hits.length, 1, `${pattern} in\n${found.map((f) => f.text).join('\n')}`);
+    return hits[0];
+  };
+  assert.equal(one(/^\.claude\/settings\.json: Stop[^\n]*check-all\.mjs importa da \.\/lib\.mjs asOutput,? /).layer, 6);
+  assert.equal(one(/^\.claude\/settings\.json: PostToolUse su Edit\|Write[^\n]*broken\.mjs non passa node --check/).layer, 5);
+  assert.equal(one(/^\.claude\/settings\.json: PreToolUse su Read\|Grep[^\n]*gone\.mjs non esiste/).layer, 7);
+  assert.equal(one(/^\.claude\/settings\.local\.json: SessionStart[^\n]*gone\.mjs non esiste/).layer, 4);
+  assert.equal(found.length, 4, found.map((f) => f.text).join('\n'));
+  assert.ok(found.every((f) => !f.text.includes(repo)), 'an absolute path in a message');
 });
 
 for (const [signal, code] of [['SIGINT', 130], ['SIGHUP', 129]]) test(`verify sandbox: ${signal} removes the copy and the node_modules link, never the real node_modules`, (t) => {
