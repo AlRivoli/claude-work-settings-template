@@ -277,12 +277,40 @@ function projectIgnores(repo, rel) {
   return r.status === 0 && match !== null && !match[2].startsWith('!') && !/(?:^|[\\/])info[\\/]exclude$/.test(match[1]);
 }
 
-/** Appends a line to .gitignore, created when missing, keeping the content and its line endings. */
-const gitignoreLine = (line) => edit('.gitignore', (text) => {
-  if (!text) return `${line}\n`;
-  const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  return `${text}${text.endsWith('\n') ? '' : eol}${line}${eol}`;
+/** Appends lines to a file, created when missing, keeping the content and its line endings. `linesFor` gets the text. */
+const appendLines = (rel, linesFor) => edit(rel, (text) => {
+  const lines = linesFor(text ?? '');
+  if (lines.length === 0) return text;
+  const eol = text?.includes('\r\n') ? '\r\n' : '\n';
+  return `${text ? `${text}${text.endsWith('\n') ? '' : eol}` : ''}${lines.join(eol)}${eol}`;
 }, true);
+const gitignoreLine = (line) => appendLines('.gitignore', () => [line]);
+
+const PRETTIER_CONFIG = /^(?:\.prettierrc(?:\..+)?|prettier\.config\.[cm]?[jt]s)$/;
+const PRETTIER_HEADER = '# agent-harness: files it writes in its own format, compared with the plugin\'s by verify';
+
+/**
+ * The .prettierignore lines for the files of a layer that the harness writes in its own format: the owned ones
+ * (verify compares their bytes with the plugin's), harness.json, settings.json and the generated check (written
+ * by JSON.stringify). Under a Prettier that covers them the check would be red, and reformatting them breaks verify.
+ * Only in a Node repo that uses Prettier; null when the layer writes none of them. Appended at the end, so the
+ * lines win over an earlier negation ("!/.claude/").
+ */
+function prettierIgnore(ctx, items) {
+  const { facts, repo } = ctx;
+  if (!facts.isNode || !(facts.nodeDep('prettier') || facts.pkg?.prettier !== undefined || fs.readdirSync(repo).some((f) => PRETTIER_CONFIG.test(f)))) return null;
+  const machine = ['.claude/harness.json', '.claude/settings.json', 'scripts/check.mjs'];
+  const lines = [...new Set(items.filter((i) => i.kind === 'owned' || machine.includes(i.rel)).map((i) => i.rel).filter((rel) => /\.(?:[cm]?js|json|md|ya?ml)$/.test(rel)))]
+    .map((rel) => `/${rel}`);
+  if (lines.length === 0) return null;
+  return appendLines('.prettierignore', (text) => {
+    const have = new Set(text.split(/\r?\n/).map((l) => l.trim()));
+    const missing = lines.filter((l) => !have.has(l));
+    if (missing.length === 0) return [];
+    ctx.notes.push(`.prettierignore (file protetto) ora esclude i file che l'harness scrive nel suo formato: ${missing.join(', ')}. Prettier non li riformatta e verify li confronta con quelli del plugin`);
+    return have.has(PRETTIER_HEADER) ? missing : [PRETTIER_HEADER, ...missing];
+  });
+}
 const LIB = owned('.claude/hooks/lib.mjs', 'claude/hooks/lib.mjs');
 const WEAKENING = owned('.claude/hooks/weakening.mjs', 'claude/hooks/weakening.mjs');
 const GUARD = owned('.claude/hooks/guard.mjs', 'claude/hooks/guard.mjs');
@@ -551,6 +579,8 @@ export function applyLayer(layer, { repo, profile, ci, dryRun = false, replaceEn
   const changed = [];
   const items = plan(layer, ctx);
   if (foreign && items.some((i) => i.rel.startsWith('.claude/'))) throw new Refusal(foreign);
+  const ignore = prettierIgnore(ctx, items);
+  if (ignore) items.push(ignore);
   // A file on disk that git does not track (an ignored path, a run that stopped before `git add`) is not in place:
   // the clean-tree check cannot see an ignored one, so it is staged here rather than reported as unchanged.
   const tracked = new Set(git(repo, ['ls-files', '-z', '--', ...items.map((i) => i.rel)]).stdout.split('\0').filter(Boolean));
