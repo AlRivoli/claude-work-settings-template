@@ -100,7 +100,7 @@ function readJson(file) {
   }
 }
 
-function repoFacts(repo) {
+export function repoFacts(repo) {
   const has = (rel) => fs.existsSync(path.join(repo, rel));
   const pkg = readJson(path.join(repo, 'package.json'));
   const nodeDeps = new Set(Object.keys({ ...pkg?.dependencies, ...pkg?.devDependencies }));
@@ -109,7 +109,7 @@ function repoFacts(repo) {
     .map((f) => fs.readFileSync(path.join(repo, f), 'utf8').toLowerCase())
     .join('\n');
   const pyDep = (name) => new RegExp(`(^|[^a-z0-9_-])${name}([^a-z0-9_-]|$)`, 'm').test(pyText);
-  return { has, pkg, nodeDep: (name) => nodeDeps.has(name), pyDep, isNode: Boolean(pkg), isPython: pyText !== '' || has('setup.py') };
+  return { root: repo, has, pkg, nodeDep: (name) => nodeDeps.has(name), pyDep, isNode: Boolean(pkg), isPython: pyText !== '' || has('setup.py') };
 }
 
 function chooseProfiles(facts, option) {
@@ -151,18 +151,55 @@ export function buildConfig(facts, profiles, ci) {
   return config;
 }
 
-/** The steps of the single check, from the tools the repo declares; `notes` lists what is missing. */
+// The repo's own scripts, by step: they carry its flags (--max-warnings, a framework's typecheck). Never one that
+// rewrites files or waits for changes: the Stop runs the check. Never "format" (it writes) nor "check" (it nests them).
+const OWN_SCRIPTS = { format: ['format:check', 'fmt:check', 'prettier:check', 'check:format'], lint: ['lint'], types: ['typecheck', 'type-check', 'types'], test: ['test'] };
+const LOCK_MANAGER = { 'pnpm-lock.yaml': 'pnpm', 'yarn.lock': 'yarn', 'bun.lock': 'bun', 'bun.lockb': 'bun', 'package-lock.json': 'npm' };
+
+/**
+ * The steps that run the repo's own scripts through its package manager ("packageManager", else the lockfile), or
+ * none when the manager does not start without a shell here: on Windows npm and corepack's shims are .cmd files.
+ * SECURITY: `<manager> run` hands the script to a shell. The script is the repo's code, which the check already runs
+ * (tests, configs); the program started is still one name, the manager, resolved like any other step.
+ */
+function ownScriptSteps(facts, notes) {
+  const scripts = facts.pkg?.scripts && typeof facts.pkg.scripts === 'object' ? facts.pkg.scripts : {};
+  const manager = String(facts.pkg?.packageManager ?? '').match(/^(npm|pnpm|yarn|bun)@/)?.[1] ?? LOCK_MANAGER[Object.keys(LOCK_MANAGER).find(facts.has)] ?? 'npm';
+  const found = Object.entries(OWN_SCRIPTS)
+    .map(([name, candidates]) => [name, candidates.find((s) => typeof scripts[s] === 'string' && !/--(?:fix|write|watch)/.test(scripts[s]))])
+    .filter(([, script]) => script);
+  if (found.length === 0) return {};
+  if (!resolveProgram(manager, facts.root)) {
+    notes.push(`gli script del repo (${found.map(([, s]) => s).join(', ')}) restano fuori: ${manager} non si avvia senza shell qui (su Windows npm e corepack sono file .cmd), quindi il check usa i passi generici, che non hanno le opzioni di quegli script`);
+    return {};
+  }
+  return Object.fromEntries(found.map(([name, script]) => [name, { name, argv: [manager, 'run', script], text: scripts[script] }]));
+}
+
+/** The steps of the single check, from the repo's scripts and the tools it declares; `notes` lists what is missing. */
 export function buildSteps(facts, profiles) {
   const steps = [];
   const notes = [];
   if (profiles.includes('node-ts')) {
+    const own = ownScriptSteps(facts, notes);
+    const step = (name) => ({ name, argv: own[name].argv });
     if (facts.nodeDep('@biomejs/biome')) steps.push({ name: 'biome', argv: ['biome', 'ci', '.'] });
-    if (facts.nodeDep('prettier')) steps.push({ name: 'format', argv: ['prettier', '--check', '.'] });
-    if (facts.nodeDep('eslint')) steps.push({ name: 'lint', argv: ['eslint', '.'] });
-    if (!facts.nodeDep('@biomejs/biome') && !facts.nodeDep('eslint')) notes.push('nessun linter (eslint o biome) tra le dipendenze');
-    if (facts.nodeDep('typescript') && facts.has('tsconfig.json')) steps.push({ name: 'types', argv: ['tsc', '--noEmit'] });
-    else if (facts.nodeDep('typescript')) notes.push('typescript senza tsconfig.json alla radice: passo dei tipi da aggiungere a mano');
-    if (facts.nodeDep('vitest')) steps.push({ name: 'test', argv: ['vitest', 'run'] });
+    if (own.format) steps.push(step('format'));
+    else if (facts.nodeDep('prettier') && !/\bprettier\b/.test(own.lint?.text ?? '')) steps.push({ name: 'format', argv: ['prettier', '--check', '.'] });
+    if (own.lint) steps.push(step('lint'));
+    else if (facts.nodeDep('eslint')) steps.push({ name: 'lint', argv: ['eslint', '.'] });
+    if (!own.lint && !facts.nodeDep('@biomejs/biome') && !facts.nodeDep('eslint')) notes.push('nessun linter (eslint o biome) tra le dipendenze');
+    if (own.types) steps.push(step('types'));
+    else if (facts.nodeDep('typescript') && facts.has('tsconfig.json')) {
+      // A tsconfig made only of references (Nuxt, Vite) checks no file without -b. vue-tsc also checks .vue files.
+      const tsconfig = readJson(path.join(facts.root, 'tsconfig.json'));
+      const solution = Array.isArray(tsconfig?.files) && tsconfig.files.length === 0 && Array.isArray(tsconfig.references) && tsconfig.references.length > 0;
+      const tsc = facts.nodeDep('vue-tsc') ? 'vue-tsc' : 'tsc';
+      steps.push({ name: 'types', argv: solution ? [tsc, '-b', '--noEmit'] : [tsc, '--noEmit'] });
+      if (solution) notes.push(`tsconfig.json ha solo "references": il passo dei tipi è ${tsc} -b --noEmit (TypeScript 5.6 o più recente) e vuole i tsconfig che genera il framework (es. nuxt prepare)`);
+    } else if (facts.nodeDep('typescript')) notes.push('typescript senza tsconfig.json alla radice: passo dei tipi da aggiungere a mano');
+    if (own.test) steps.push(step('test'));
+    else if (facts.nodeDep('vitest')) steps.push({ name: 'test', argv: ['vitest', 'run'] });
     else if (facts.nodeDep('jest')) steps.push({ name: 'test', argv: ['jest'] });
     else if (/\bnode\s+--test\b/.test(facts.pkg?.scripts?.test ?? '')) steps.push({ name: 'test', argv: ['node', '--test'] });
     else notes.push('nessun test runner riconosciuto (vitest, jest, node --test)');

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { canonical, globMatch, protectionRules, validateConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
-import { LAYERS, denyRules, mergeSettings, SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
+import { LAYERS, buildSteps, denyRules, mergeSettings, repoFacts, SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
 import { scanDiff } from '../skills/setup/assets/claude/hooks/weakening.mjs';
 import { APPLY_LAYER, ASSETS, PLUGIN, WIN, git, tempDir, write } from './helpers.mjs';
 
@@ -217,6 +217,51 @@ test('setup: S7 names the deny rules that hide .env.example and replaces them on
   const local = apply(repo, 7);
   assert.equal(local.status, 0, local.stderr);
   assert.match(local.stdout, /settings\.local\.json[^\n]*Read\(\.env\*\)[^\n]*FAIL/);
+});
+
+// Field test B4: on a Nuxt repo the steps were `tsc --noEmit`, which checks no file under a tsconfig made only of
+// references, and `eslint .` without the repo's --max-warnings, next to its own typecheck and lint scripts. The
+// repo's scripts now run through its package manager when that starts without a shell; otherwise the generic
+// steps stay, with -b for a solution-style tsconfig and a note naming the scripts left out.
+test('setup: the check runs the repo\'s own scripts through its package manager, or says why not', (t) => {
+  const nuxt = (scripts) => {
+    const root = tempDir(t);
+    write(root, 'package.json', JSON.stringify({ name: 'demo', packageManager: 'pnpm@10.18.3', scripts,
+      devDependencies: { eslint: '10', prettier: '3', typescript: '5', 'vue-tsc': '3', vitest: '5' } }));
+    write(root, 'pnpm-lock.yaml', '');
+    write(root, 'tsconfig.json', JSON.stringify({ files: [], references: [{ path: './.nuxt/tsconfig.app.json' }] }));
+    return root;
+  };
+  const fakePnpm = (root) => {
+    write(root, 'node_modules/pnpm/package.json', JSON.stringify({ name: 'pnpm', bin: { pnpm: 'bin/pnpm.cjs' } }));
+    write(root, 'node_modules/pnpm/bin/pnpm.cjs', '');
+  };
+  const argv = (steps) => Object.fromEntries(steps.map((s) => [s.name, s.argv.join(' ')]));
+  const scripts = { typecheck: 'nuxt typecheck', lint: 'eslint . --max-warnings 42 && prettier --check .', format: 'prettier --write .', test: 'vitest run', check: 'pnpm lint && pnpm typecheck && pnpm test' };
+
+  // pnpm starts: the repo's scripts, never "format" (it writes) nor "check"; the lint script already runs Prettier.
+  const own = nuxt(scripts);
+  fakePnpm(own);
+  const used = buildSteps(repoFacts(own), ['node-ts']);
+  assert.deepEqual(argv(used.steps), { lint: 'pnpm run lint', types: 'pnpm run typecheck', test: 'pnpm run test' });
+
+  // A script that fixes files is not a check step: the generic one takes its place.
+  const fixing = nuxt({ ...scripts, lint: 'eslint . --fix' });
+  fakePnpm(fixing);
+  assert.deepEqual(argv(buildSteps(repoFacts(fixing), ['node-ts']).steps), { format: 'prettier --check .', lint: 'eslint .', types: 'pnpm run typecheck', test: 'pnpm run test' });
+
+  // pnpm is not there (on Windows corepack and npm are .cmd files, which need a shell): generic steps, and a note.
+  const generic = nuxt(scripts);
+  const savedPath = process.env.PATH;
+  process.env.PATH = '';
+  try {
+    const fallback = buildSteps(repoFacts(generic), ['node-ts']);
+    assert.deepEqual(argv(fallback.steps), { format: 'prettier --check .', lint: 'eslint .', types: 'vue-tsc -b --noEmit', test: 'vitest run' });
+    assert.ok(fallback.notes.some((n) => /pnpm/.test(n) && /typecheck/.test(n) && /lint/.test(n)), fallback.notes.join('\n'));
+    assert.ok(fallback.notes.some((n) => /-b/.test(n)), 'the solution-style tsconfig is named');
+  } finally {
+    process.env.PATH = savedPath;
+  }
 });
 
 // Field test B3: harness.json, written by JSON.stringify, and the reviewer's command, with double quotes, made
