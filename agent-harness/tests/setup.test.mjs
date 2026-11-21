@@ -229,6 +229,32 @@ test('setup: S7 names the deny rules that hide .env.example and replaces them on
   assert.match(local.stdout, /settings\.local\.json[^\n]*Read\(\.env\*\)[^\n]*FAIL/);
 });
 
+// Security review M1 (B5): --replace-env-deny dropped every Read rule that hides an example: Read(./*), Read(**),
+// Read(~/.env*) and a brace rule too large to expand went with Read(./.env.*). It replaces only rules that name .env
+// files of the repo; a broader rule, or one that cannot be expanded, stops S7 with or without the flag.
+test('setup: --replace-env-deny replaces only rules on the repo\'s .env files; a broader one stops S7 either way', (t) => {
+  const overBudget = `Read(./.env{${Array.from({ length: 70 }, (_, i) => `.x${i}`).join(',')}})`;
+  for (const rule of ['Read(./*)', 'Read(./.*)', 'Read(**)', 'Read(./**)', 'Read(**/*.example)', 'Read(~/.env*)', overBudget]) {
+    const settings = `${JSON.stringify({ permissions: { deny: ['Read(./secrets/**)', 'Read(./.env.*)', rule] } }, null, 2)}\n`;
+    const repo = project(t, { ...NODE_REPO, '.gitignore': '.claude/settings.local.json\n', '.claude/settings.json': settings });
+    for (const flag of [[], ['--replace-env-deny']]) {
+      const r = apply(repo, 7, ...flag);
+      assert.equal(r.status, 1, `${rule} ${flag}: ${r.stdout}`);
+      assert.ok(r.stderr.includes(rule.slice(0, 60)), `${rule} named: ${r.stderr}`);
+      assert.match(r.stderr, /a mano/);
+      assert.equal(fs.readFileSync(path.join(repo, '.claude', 'settings.json'), 'utf8'), settings, `${rule} ${flag}: settings untouched`);
+      assert.equal(git(repo, 'status', '--porcelain', '--untracked-files=all').stdout, '');
+    }
+  }
+  const narrow = ['Read(./.env.*)', 'Read(**/.env*)', 'Read(/.env.*)', 'Read(./**/.env*)', 'Read(.env*)', 'Read(./.env{,.*})'];
+  const repo = project(t, { ...NODE_REPO, '.gitignore': '.claude/settings.local.json\n', '.claude/settings.json': JSON.stringify({ permissions: { deny: ['Read(./secrets/**)', ...narrow] } }) });
+  const r = apply(repo, 7, '--replace-env-deny');
+  assert.equal(r.status, 0, r.stderr);
+  const deny = JSON.parse(fs.readFileSync(path.join(repo, '.claude', 'settings.json'), 'utf8')).permissions.deny;
+  for (const gone of narrow) assert.ok(!deny.includes(gone), gone);
+  assert.ok(deny.includes('Read(./secrets/**)'), 'a rule that hides no example stays');
+});
+
 // Field test B4: on a Nuxt repo the steps were `tsc --noEmit`, which checks no file under a tsconfig made only of
 // references, and `eslint .` without the repo's --max-warnings, next to its own typecheck and lint scripts. The
 // repo's scripts now run through its package manager when that starts without a shell; otherwise the generic

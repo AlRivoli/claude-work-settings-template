@@ -74,6 +74,21 @@ export function hidesExamples(rule) {
   }
 }
 
+/**
+ * True for a rule that hides an example and that S7 may replace with the named .env rules: after one "./", "/" or
+ * "**\/" prefix (or "./**\/", "/**\/"), every alternative of its glob names only .env files of the repo. A broader rule
+ * (Read(./*), Read(**)), one outside the repo (~/, //) or one too large to expand is never dropped: a person removes it.
+ */
+export function safeToReplace(rule) {
+  const glob = String(rule).match(/^Read\((.*)\)$/)?.[1].replace(/^(?:\.\/|\/(?!\/))?(?:\*\*\/)?/, '');
+  if (!glob || !hidesExamples(rule)) return false;
+  try {
+    return expandBraces(glob).every((g) => g.startsWith('.env') && !g.includes('/'));
+  } catch {
+    return false; // here a pattern too large to expand is not dropped
+  }
+}
+
 /** Adds a layer's hooks and deny rules to an existing settings object; keeps everything else as it is, apart from the deny rules in `drop`. */
 export function mergeSettings(settings, fragment, drop = []) {
   const out = structuredClone(settings);
@@ -591,11 +606,19 @@ function plan(layer, ctx) {
       const shared = hiding('.claude/settings.json');
       const local = hiding('.claude/settings.local.json');
       const why = 'nascondono anche .env.example, .env.sample e .env.template (in Claude Code un deny vince su ogni allow)';
+      // A rule that denies more than the repo's .env files is never dropped by the script, flag or not.
+      const broad = shared.filter((rule) => !safeToReplace(rule));
+      if (broad.length > 0) {
+        throw new Refusal([
+          `.claude/settings.json ha regole deny che ${why} e che negano più dei .env del repo: ${broad.join(', ')}.`,
+          'Lo strato non le toglie, nemmeno con --replace-env-deny: toglile o restringile a mano (es. Read(./secrets/**) al posto di Read(./*)) in un commit tuo, poi rilancia lo strato.',
+        ].join('\n'));
+      }
       // Never weakened in silence: the narrower set replaces them only after a person said yes.
       if (shared.length > 0 && !ctx.replaceEnvDeny) {
         throw new Refusal([
-          `.claude/settings.json ha regole deny che ${why}: ${shared.join(', ')}.`,
-          'Con queste, /agent-harness:verify dà FAIL su S7. Lo strato le sostituisce con le regole per nome dei .env veri (.env, .env.local, .env.production, …) più l\'hook guard.mjs, che nega in lettura anche le varianti non elencate (.env.bak, .env.foo).',
+          `.claude/settings.json ha regole deny sui .env del repo che ${why}: ${shared.join(', ')}.`,
+          'Con queste, /agent-harness:verify dà FAIL su S7. Con --replace-env-deny lo strato toglie solo queste e le sostituisce con le regole per nome dei .env veri (.env, .env.local, .env.production, …) più l\'hook guard.mjs, che nega in lettura anche le varianti non elencate (.env.bak, .env.foo).',
           'Limite: quelle varianti restano negate solo finché gli hook sono attivi (niente "disableAllHooks", Node installato).',
           'Se l\'umano è d\'accordo, rilancia con --replace-env-deny. Le regole deny di Edit restano come sono.',
         ].join('\n'));
