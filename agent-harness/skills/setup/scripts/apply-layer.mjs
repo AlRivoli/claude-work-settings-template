@@ -5,14 +5,17 @@
 //   node apply-layer.mjs <1-11> [--repo <dir>] [--profile node-ts|python|mixed] [--ci github,gitlab|none] [--replace-env-deny] [--dry-run]
 //
 // Refuses on main/master and on a dirty tree. Harness-owned files (hooks, reviewer) are brought to the plugin's
-// version; files the repo adapts (AGENTS.md, harness.json, check, CI) are created only when missing.
+// version; files the repo adapts (AGENTS.md, harness.json, CI) are created only when missing. A generated check is
+// brought to the plugin's template with its own steps, and the package.json scripts they run are recorded again.
 // Prints what it did and the commit message, or "nessuna modifica" when the layer is already in place.
 // Exit 0 done or nothing to do, 1 refused. Time O(files of the layer).
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOOK_TIMEOUT_S, KEY_NAMES, STATUS_FILE, expandBraces, globMatch, protectionRules, resolveProgram, validateConfig } from '../assets/claude/hooks/lib.mjs';
+import {
+  HOOK_TIMEOUT_S, KEY_NAMES, OWN_SCRIPTS, PACKAGE_MANAGERS, STATUS_FILE, expandBraces, globMatch, protectionRules, resolveProgram, scriptsAround, validateConfig,
+} from '../assets/claude/hooks/lib.mjs';
 
 const ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
 const asset = (rel) => fs.readFileSync(path.join(ASSETS, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -134,6 +137,16 @@ function chooseCi(facts, option) {
 // Which fileChecks survive: only those whose program the repo declares.
 const NODE_TOOL_PACKAGE = { prettier: 'prettier', eslint: 'eslint', biome: '@biomejs/biome' };
 
+// The package manager's configuration files: they choose the shell that runs every script (script-shell) and
+// whether pre and post scripts run. Protected only where the check runs `<manager> run` steps: in the profile they
+// would make every Node repo's .npmrc protected; in lib.mjs's built-in list they would make installed copies drift.
+const MANAGER_CONFIG_FILES = ['.npmrc', '.yarnrc', '.yarnrc.yml', 'bunfig.toml'];
+export const MANAGER_CONFIG_RULE = {
+  glob: `{${MANAGER_CONFIG_FILES.join(',')}}`,
+  reason: 'Configura il gestore di pacchetti che lancia gli script del check (la shell degli script, i pre e post script): cambiarlo cambia cosa esegue il check. Una modifica che vorresti va nella risposta finale come proposta, e la applica la persona.',
+};
+const protectsManagerConfig = (config) => MANAGER_CONFIG_FILES.every((rel) => protectionRules(config).some((r) => globMatch(r.glob, rel)));
+
 export function buildConfig(facts, profiles, ci) {
   const parts = profiles.map((p) => JSON.parse(asset(`claude/harness.${p}.json`)));
   const declared = (argv0, profile) => (profile === 'node-ts' ? facts.nodeDep(NODE_TOOL_PACKAGE[argv0] ?? argv0) : facts.pyDep(argv0));
@@ -147,22 +160,23 @@ export function buildConfig(facts, profiles, ci) {
     stop: parts[0].stop,
     output: parts[0].output,
   };
+  if (profiles.includes('node-ts') && Object.keys(ownScriptSteps(facts, [], true)).length > 0) config.protected.push(MANAGER_CONFIG_RULE);
   validateConfig(config);
   return config;
 }
 
-// The repo's own scripts, by step: they carry its flags (--max-warnings, a framework's typecheck). Never one that
-// rewrites files or waits for changes: the Stop runs the check. Never "format" (it writes) nor "check" (it nests them).
-const OWN_SCRIPTS = { format: ['format:check', 'fmt:check', 'prettier:check', 'check:format'], lint: ['lint'], types: ['typecheck', 'type-check', 'types'], test: ['test'] };
 const LOCK_MANAGER = { 'pnpm-lock.yaml': 'pnpm', 'yarn.lock': 'yarn', 'bun.lock': 'bun', 'bun.lockb': 'bun', 'package-lock.json': 'npm' };
 
 /**
- * The steps that run the repo's own scripts through its package manager ("packageManager", else the lockfile), or
- * none when the manager does not start without a shell here: on Windows npm and corepack's shims are .cmd files.
+ * The steps that run the repo's own scripts (OWN_SCRIPTS) through its package manager ("packageManager", else the
+ * lockfile): they carry its flags (--max-warnings, a framework's typecheck). None when the manager does not start
+ * without a shell here (on Windows npm and corepack's shims are .cmd files), or when harness.json does not protect
+ * the manager's configuration (`managerConfigProtected`).
  * SECURITY: `<manager> run` hands the script to a shell. The script is the repo's code, which the check already runs
- * (tests, configs); the program started is still one name, the manager, resolved like any other step.
+ * (tests, configs); the program started is still one name, the manager, resolved like any other step. package.json
+ * is not protected: each step records the script text with its pre and post scripts, and the check compares them.
  */
-function ownScriptSteps(facts, notes) {
+function ownScriptSteps(facts, notes, managerConfigProtected) {
   const scripts = facts.pkg?.scripts && typeof facts.pkg.scripts === 'object' ? facts.pkg.scripts : {};
   const manager = String(facts.pkg?.packageManager ?? '').match(/^(npm|pnpm|yarn|bun)@/)?.[1] ?? LOCK_MANAGER[Object.keys(LOCK_MANAGER).find(facts.has)] ?? 'npm';
   const found = Object.entries(OWN_SCRIPTS)
@@ -170,20 +184,30 @@ function ownScriptSteps(facts, notes) {
     .map(([name, candidates]) => [name, candidates.find((s) => typeof scripts[s] === 'string' && !/--(?:fix|write|watch)|no test specified/.test(scripts[s]))])
     .filter(([, script]) => script);
   if (found.length === 0) return {};
+  const left = `gli script del repo (${found.map(([, s]) => s).join(', ')}) restano fuori`;
   if (!resolveProgram(manager, facts.root)) {
-    notes.push(`gli script del repo (${found.map(([, s]) => s).join(', ')}) restano fuori: ${manager} non si avvia senza shell qui (su Windows npm e corepack sono file .cmd), quindi il check usa i passi generici, che non hanno le opzioni di quegli script`);
+    notes.push(`${left}: ${manager} non si avvia senza shell qui (su Windows npm e corepack sono file .cmd), quindi il check usa i passi generici, che non hanno le opzioni di quegli script`);
     return {};
   }
-  return Object.fromEntries(found.map(([name, script]) => [name, { name, argv: [manager, 'run', script], text: scripts[script] }]));
+  if (!managerConfigProtected) {
+    notes.push(`${left}: .claude/harness.json non protegge ${MANAGER_CONFIG_FILES.join(', ')}, che decidono come ${manager} li lancia. Il check usa i passi generici; per gli script del repo una persona aggiunge a "protected" la regola sul glob ${MANAGER_CONFIG_RULE.glob}, poi cancella il check e rilancia lo strato 3`);
+    return {};
+  }
+  return Object.fromEntries(found.map(([name, script]) => [name, { name, argv: [manager, 'run', script], scripts: scriptsAround(scripts, script), text: scripts[script] }]));
 }
 
-/** The steps of the single check, from the repo's scripts and the tools it declares; `notes` lists what is missing. */
-export function buildSteps(facts, profiles) {
+const isManagerRun = (step) => PACKAGE_MANAGERS.includes(step.argv?.[0]) && step.argv[1] === 'run';
+
+/**
+ * The steps of the single check, from the repo's scripts and the tools it declares; `notes` lists what is missing.
+ * The repo's scripts run only when `managerConfigProtected` (fail closed).
+ */
+export function buildSteps(facts, profiles, managerConfigProtected = false) {
   const steps = [];
   const notes = [];
   if (profiles.includes('node-ts')) {
-    const own = ownScriptSteps(facts, notes);
-    const step = (name) => ({ name, argv: own[name].argv });
+    const own = ownScriptSteps(facts, notes, managerConfigProtected);
+    const step = (name) => ({ name, argv: own[name].argv, scripts: own[name].scripts });
     if (facts.nodeDep('@biomejs/biome')) steps.push({ name: 'biome', argv: ['biome', 'ci', '.'] });
     if (own.format) steps.push(step('format'));
     else if (facts.nodeDep('prettier') && !/\bprettier\b/.test(own.lint?.text ?? '')) steps.push({ name: 'format', argv: ['prettier', '--check', '.'] });
@@ -224,10 +248,41 @@ export function buildSteps(facts, profiles) {
 }
 
 function checkFile(config, steps) {
+  // One step per line: JSON.stringify never puts a raw newline in a string, so the list ends at the first "\n]".
+  // The replacements are functions: a "$'" or "$&" in a recorded script text is not a replacement pattern.
   const lines = (items) => `[\n${items.map((s) => `  ${JSON.stringify(s)},`).join('\n')}\n]`;
-  if (config.check.file === 'scripts/check.mjs') return asset('scripts/check.mjs').replace('/* @steps */ []', `/* @steps */ ${lines(steps)}`);
-  if (config.check.file === 'scripts/check.py') return asset('scripts/check.py').replace('STEPS = []  # @steps', `STEPS = ${lines(steps).replace('[', '[  # @steps')}`);
+  if (config.check.file === 'scripts/check.mjs') return asset('scripts/check.mjs').replace('/* @steps */ []', () => `/* @steps */ ${lines(steps)}`);
+  if (config.check.file === 'scripts/check.py') return asset('scripts/check.py').replace('STEPS = []  # @steps', () => `STEPS = ${lines(steps).replace('[', '[  # @steps')}`);
   throw new Refusal(`check.file è ${config.check.file}: un check personalizzato non si genera, lo scrive l'umano.`);
+}
+
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * The steps of a generated check, as data, and its text with the steps taken out, to compare with the plugin's
+ * template; { problem } when they are not plain data: the steps are code in check.mjs and check.py, and code there
+ * would run with the check. Null when the check is not one setup generates. Used by S3 and by verify.
+ */
+export function checkSteps(rel, text) {
+  const shapes = {
+    'scripts/check.mjs': [/\/\* @steps \*\/ (\[\]|\[[\s\S]*?\n\]);/, '/* @steps */ [];', (s) => isPlainObject(s)
+      && Object.keys(s).every((k) => k === 'name' || k === 'argv' || k === 'scripts') && typeof s.name === 'string' && Array.isArray(s.argv) && s.argv.every((a) => typeof a === 'string')
+      && (s.scripts === undefined || (isPlainObject(s.scripts) && Object.values(s.scripts).every((v) => v === null || typeof v === 'string')))],
+    'scripts/check.py': [/^STEPS = (\[(?:  # @steps\n[\s\S]*?^\]|\]  # @steps))$/m, 'STEPS = []  # @steps', (s) => Array.isArray(s) && s.length === 2
+      && typeof s[0] === 'string' && Array.isArray(s[1]) && s[1].every((a) => typeof a === 'string')],
+  };
+  if (!shapes[rel]) return null;
+  const [where, empty, isStep] = shapes[rel];
+  const m = text.match(where);
+  if (!m) return { problem: `${rel}: non trovo i passi del check (@steps)` };
+  let steps;
+  try {
+    steps = JSON.parse(m[1].replace(/  # @steps\n/, '\n').replace(/  # @steps$/, '').replace(/,\s*\]$/, ']'));
+  } catch {
+    steps = null;
+  }
+  if (!Array.isArray(steps) || !steps.every(isStep)) return { problem: `${rel}: i passi del check non sono solo dati (nome e argv), e il codice lì gira con il check` };
+  return { steps, text: text.replace(m[0], () => empty) };
 }
 
 const INSTALL = {
@@ -489,10 +544,26 @@ function plan(layer, ctx) {
       return [keep('.claude/harness.json', () => `${JSON.stringify(buildConfig(ctx.facts, chooseProfiles(ctx.facts, ctx.profile), chooseCi(ctx.facts, ctx.ci)), null, 2)}\n`), LIB];
     case 3: {
       const config = needConfig(ctx);
-      const files = [keep(config.check.file, () => {
-        const { steps, notes } = buildSteps(ctx.facts, config.profiles);
-        ctx.notes.push(...notes.map((n) => `check: ${n}`));
-        return checkFile(config, steps);
+      const files = [edit(config.check.file, (text) => {
+        if (text === null) {
+          const { steps, notes } = buildSteps(ctx.facts, config.profiles, protectsManagerConfig(config));
+          ctx.notes.push(...notes.map((n) => `check: ${n}`));
+          return checkFile(config, steps);
+        }
+        // A check this layer generated: the plugin's template with its own steps, and the scripts of its
+        // `<manager> run` steps recorded again from package.json, which a person has committed (the tree is clean).
+        const generated = checkSteps(config.check.file, text);
+        if (!generated) return text; // a check the repo wrote
+        if (generated.problem) {
+          ctx.notes.push(`${generated.problem}: non lo rigenero, lo rivede una persona`);
+          return text;
+        }
+        return checkFile(config, generated.steps.map((step) => {
+          if (Array.isArray(step) || !isManagerRun(step)) return step;
+          const scripts = scriptsAround(ctx.facts.pkg?.scripts, step.argv[2]);
+          if (!scripts) throw new Refusal(`package.json non ha un oggetto "scripts": il passo ${JSON.stringify(step.name)} del check non si può registrare.`);
+          return { ...step, scripts };
+        }));
       }), LIB];
       // The Python steps ask this probe which repo files would run in place of a module.
       if (config.profiles.includes('python')) files.push(owned('.claude/hooks/py-shadow.py', 'claude/hooks/py-shadow.py'));

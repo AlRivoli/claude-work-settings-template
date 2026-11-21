@@ -19,7 +19,8 @@
 // at least one pyproject.toml changed.
 //
 // Configuration the check's tools read as data is compared as data, parsed on both sides: in a package.json the
-// top-level "jest", "knip", "eslintConfig", "c8" and "nyc" values, in a pyproject.toml the tool.pytest, tool.ruff,
+// top-level "jest", "knip", "eslintConfig", "c8" and "nyc" values and the scripts the check can run (test, lint,
+// typecheck, format:check and the like, with their pre and post scripts), in a pyproject.toml the tool.pytest, tool.ruff,
 // tool.mypy, tool.pyright, tool.coverage and tool.vulture tables with their subtables. Any difference is a finding,
 // naming the key paths; a side that cannot be parsed or read is one too. Dependencies are not compared. Other
 // configuration files (setup.cfg, tox.ini, ruff.toml, mypy.ini, .coveragerc, jest.config.*) are read line by line.
@@ -33,7 +34,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GREP_SECRET_EXCLUDES, KEY_NAMES, PY_SHADOW_GLOBS, ROOT, STATUS_FILE, UNTRACKED, canonical, expandBraces, gitScanConfig, globMatch, isEnvSecret, isKeyFile, loadConfig, protectionRules, readDiff, runProgram, sanitize, timeLeft } from './lib.mjs';
+import { GREP_SECRET_EXCLUDES, KEY_NAMES, OWN_SCRIPTS, PY_SHADOW_GLOBS, ROOT, STATUS_FILE, UNTRACKED, canonical, expandBraces, gitScanConfig, globMatch, isEnvSecret, isKeyFile, loadConfig, protectionRules, readDiff, runProgram, sanitize, scriptsAround, timeLeft } from './lib.mjs';
 
 // Harness files name the very markers they look for, and prose (an audit report, the harness log) may quote them:
 // neither is scanned.
@@ -264,6 +265,12 @@ const UNVERIFIABLE = (why) => `configurazione dei test non verificabile (${why})
 // an existing table or a deleted fail_under have none. Dependencies are not compared: a bump is not a finding.
 const TOML_TABLES = { pytest: CHANGED, ruff: TOOL_CHANGED, mypy: TOOL_CHANGED, pyright: TOOL_CHANGED, coverage: TOOL_CHANGED, vulture: TOOL_CHANGED };
 const JSON_KEYS = { jest: CHANGED, knip: TOOL_CHANGED, eslintConfig: TOOL_CHANGED, c8: TOOL_CHANGED, nyc: TOOL_CHANGED };
+// The scripts the single check can run through the package manager (OWN_SCRIPTS), with the pre and post scripts a
+// manager runs around them: "test": "exit 0" would turn the step green. Other scripts (dev, build) are not compared.
+const SCRIPTS_CHANGED = 'script che il check può lanciare cambiati, li rivede una persona';
+const CHECK_SCRIPT_NAMES = Object.values(OWN_SCRIPTS).flat();
+/** The check's scripts of a parsed package.json, each its value or null: all null when "scripts" is not an object. */
+const checkScripts = (doc) => Object.assign({}, ...CHECK_SCRIPT_NAMES.map((name) => scriptsAround(isPlain(doc) && isPlain(own(doc, 'scripts')) ? doc.scripts : {}, name)));
 
 // tomllib needs Python 3.11. -I: no user site, no PYTHON* variables, no current folder on sys.path, so nothing from
 // the repo is imported. -S: no site module either, so no sitecustomize and no .pth file runs code. The texts come on
@@ -368,6 +375,8 @@ function testConfigFindings(configs, readImage, python, deadline) {
           const change = configChange(config, key, reason, isPlain(before) ? own(before, key) : undefined, isPlain(after) ? own(after, key) : undefined);
           if (change) findings.push(change);
         }
+        const change = configChange(config, 'scripts', SCRIPTS_CHANGED, checkScripts(before), checkScripts(after));
+        if (change) findings.push(change);
       } catch {
         unverifiable(config, 'JSON non valido');
       }

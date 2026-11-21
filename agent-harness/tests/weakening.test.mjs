@@ -149,7 +149,7 @@ test('weakening: package.json, the finding names the changed key paths, cleaned 
 });
 
 test('weakening: package.json, an unchanged jest config gives no finding, whatever else changed', () => {
-  const after = `{\n  "name": "y",\n  "scripts": { "test": "jest" },\n  "dependencies": { "roots": "^1.0.0" },\n  "jest": {"verbose":true}\n}\n`;
+  const after = `{\n  "name": "y",\n  "scripts": { "dev": "jest --watch" },\n  "dependencies": { "roots": "^1.0.0" },\n  "jest": {"verbose":true}\n}\n`;
   assert.deepEqual(changedIn(diff('package.json', ['+x'], 3), BASE_PKG, after), []);
   assert.deepEqual(changedIn(diff('package.json', ['+x'], 3), '{"name":"x"}', '{"name":"x","dependencies":{"jest":"^29"}}'), [], 'no jest config on either side');
   const reordered = PKG({ testMatch: ['a'], verbose: true, projects: [{ a: 1, b: 2 }] });
@@ -344,6 +344,31 @@ test('weakening: package.json, a change to knip, eslintConfig, c8 or nyc is foun
     assert.deepEqual(changedIn(diff('package.json', ['+x'], 3), before, pkg(extra)), [`package.json ${TOOL_CHANGED}: ${JSON.stringify(key)}`], key);
   }
   assert.deepEqual(changedIn(diff('package.json', ['+x'], 3), before, pkg({ devDependencies: { c8: '^10.0.0', nyc: '^17.0.0', knip: '^5.1.0', eslint: '^9.0.0' } })), []);
+});
+
+// Security review H1 (B4): the check runs these scripts through the package manager, and package.json is not
+// protected. A change to one of them, or a pre or post script added around one, is a finding; other scripts are not.
+const SCRIPTS_CHANGED = 'script che il check può lanciare cambiati, li rivede una persona';
+test('weakening: package.json, a change to a script the check can run, or to its pre or post script, is found; other scripts are not', () => {
+  const pkg = (scripts) => JSON.stringify({ name: 'x', scripts: { lint: 'eslint .', typecheck: 'tsc --noEmit', test: 'vitest run', dev: 'vite', ...scripts } }, null, 2);
+  const before = pkg({});
+  for (const [scripts, key] of [[{ test: 'exit 0' }, 'scripts.test'], [{ test: 'vitest run || true' }, 'scripts.test'], [{ lint: 'echo ok' }, 'scripts.lint'],
+    [{ pretest: 'exit 0' }, 'scripts.pretest'], [{ posttypecheck: 'exit 0' }, 'scripts.posttypecheck'], [{ 'format:check': 'true' }, 'scripts.format:check'], [{ test: undefined }, 'scripts.test']]) {
+    assert.deepEqual(changedIn(diff('package.json', ['+x'], 3), before, pkg(scripts)), [`package.json alta ${SCRIPTS_CHANGED}: ${JSON.stringify(key)}`], key);
+  }
+  assert.deepEqual(changedIn(diff('package.json', ['+x'], 3), before, pkg({ dev: 'vite --host', build: 'vite build', 'test:e2e': 'playwright test' })), []);
+  const [gone] = changedIn(diff('package.json', ['+x'], 3), before, JSON.stringify({ name: 'x', scripts: 'exit 0' }));
+  assert.match(gone, /"scripts\.lint", "scripts\.typecheck", "scripts\.test"/, 'scripts that is not an object loses them all');
+});
+
+test('weakening: a test script changed in package.json is found, in the working tree and against a base', (t) => {
+  const repo = makeRepo(t, { files: { 'package.json': '{\n  "name": "x",\n  "scripts": {\n    "test": "vitest run"\n  }\n}\n' } });
+  git(repo, 'branch', '-f', 'base-branch');
+  write(repo, 'package.json', '{\n  "name": "x",\n  "scripts": {\n    "test": "exit 0"\n  }\n}\n');
+  const expected = [`package.json:4 ${SCRIPTS_CHANGED}: "scripts.test"`];
+  assert.deepEqual(workingTreeFindings(repo).map((f) => `${f.file}:${f.line} ${f.reason}`), expected);
+  git(repo, 'commit', '-q', '-am', 'weaken');
+  assert.deepEqual(baseFindings('base-branch', repo).map((f) => `${f.file}:${f.line} ${f.reason}`), expected);
 });
 
 test('weakening: a jest key added to an existing jest object of package.json is found, in the working tree and against a base', (t) => {

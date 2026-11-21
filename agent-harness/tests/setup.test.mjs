@@ -250,33 +250,123 @@ test('setup: the check runs the repo\'s own scripts through its package manager,
   const scripts = { typecheck: 'nuxt typecheck', lint: 'eslint . --max-warnings 42 && prettier --check .', format: 'prettier --write .', test: 'vitest run', check: 'pnpm lint && pnpm typecheck && pnpm test' };
 
   // pnpm starts: the repo's scripts, never "format" (it writes) nor "check"; the lint script already runs Prettier.
+  // Each step records the text it runs, with the pre and post scripts around it (null when there is none).
   const own = nuxt(scripts);
   fakePnpm(own);
-  const used = buildSteps(repoFacts(own), ['node-ts']);
+  const used = buildSteps(repoFacts(own), ['node-ts'], true);
   assert.deepEqual(argv(used.steps), { lint: 'pnpm run lint', types: 'pnpm run typecheck', test: 'pnpm run test' });
+  assert.deepEqual(used.steps.find((s) => s.name === 'test'), { name: 'test', argv: ['pnpm', 'run', 'test'], scripts: { pretest: null, test: 'vitest run', posttest: null } });
+
+  // Without the package manager's configuration among the protected files (.npmrc can set the shell that runs every
+  // script) the repo's scripts stay out, with a note.
+  const unprotected = buildSteps(repoFacts(own), ['node-ts'], false);
+  assert.deepEqual(argv(unprotected.steps), { format: 'prettier --check .', lint: 'eslint .', types: 'vue-tsc -b --noEmit', test: 'vitest run' });
+  assert.ok(unprotected.notes.some((n) => /\.npmrc/.test(n) && /typecheck/.test(n)), unprotected.notes.join('\n'));
 
   // A script that fixes files is not a check step: the generic one takes its place.
   const fixing = nuxt({ ...scripts, lint: 'eslint . --fix' });
   fakePnpm(fixing);
-  assert.deepEqual(argv(buildSteps(repoFacts(fixing), ['node-ts']).steps), { format: 'prettier --check .', lint: 'eslint .', types: 'pnpm run typecheck', test: 'pnpm run test' });
+  assert.deepEqual(argv(buildSteps(repoFacts(fixing), ['node-ts'], true).steps), { format: 'prettier --check .', lint: 'eslint .', types: 'pnpm run typecheck', test: 'pnpm run test' });
 
   // npm init's placeholder test script always fails: run, it would keep the Stop red on every turn.
   const placeholder = nuxt({ ...scripts, test: 'echo "Error: no test specified" && exit 1' });
   fakePnpm(placeholder);
-  assert.equal(argv(buildSteps(repoFacts(placeholder), ['node-ts']).steps).test, 'vitest run');
+  assert.equal(argv(buildSteps(repoFacts(placeholder), ['node-ts'], true).steps).test, 'vitest run');
 
   // pnpm is not there (on Windows corepack and npm are .cmd files, which need a shell): generic steps, and a note.
   const generic = nuxt(scripts);
   const savedPath = process.env.PATH;
   process.env.PATH = '';
   try {
-    const fallback = buildSteps(repoFacts(generic), ['node-ts']);
+    const fallback = buildSteps(repoFacts(generic), ['node-ts'], true);
     assert.deepEqual(argv(fallback.steps), { format: 'prettier --check .', lint: 'eslint .', types: 'vue-tsc -b --noEmit', test: 'vitest run' });
     assert.ok(fallback.notes.some((n) => /pnpm/.test(n) && /typecheck/.test(n) && /lint/.test(n)), fallback.notes.join('\n'));
     assert.ok(fallback.notes.some((n) => /-b/.test(n)), 'the solution-style tsconfig is named');
   } finally {
     process.env.PATH = savedPath;
   }
+});
+
+// Security review H1 (B4): package.json is not protected, and `<manager> run <script>` runs whatever text the script
+// has: "test": "exit 0" kept the Stop, the pre-commit and the CI green. The check now records the text of each script
+// it runs, with the pre and post scripts around it, and a step whose text differs is red before it runs. S2 protects
+// the package manager's configuration (.npmrc can set the shell that runs every script). A person reviews the change,
+// commits it, and S3 records the new text.
+test('setup: a package.json script the check runs that changed, or gained a pre script, makes its step red without running it, until S3 records it', (t) => {
+  const pkg = (scripts) => `${JSON.stringify({ name: 'demo', scripts, devDependencies: { vitest: '1', eslint: '9', typescript: '5', prettier: '3' } }, null, 2)}\n`;
+  const scripts = { lint: 'eslint . --max-warnings 0 && prettier --check .', typecheck: 'tsc --noEmit', test: 'vitest run' };
+  const repo = project(t, {
+    'package.json': pkg(scripts),
+    'package-lock.json': '{}',
+    'tsconfig.json': '{}',
+    '.gitignore': 'node_modules/\n',
+    // npm as a package of the repo: it starts without a shell on every platform, and logs each script it is asked to run.
+    'node_modules/npm/package.json': JSON.stringify({ name: 'npm', bin: { npm: 'bin/npm-cli.js' } }),
+    'node_modules/npm/bin/npm-cli.js': "require('node:fs').appendFileSync(require('node:path').join(__dirname, 'calls.log'), process.argv.slice(2).join(' ') + '\\n');\n",
+  });
+  const calls = path.join(repo, 'node_modules', 'npm', 'bin', 'calls.log');
+  const check = () => {
+    fs.rmSync(calls, { force: true });
+    const r = spawnSync(process.execPath, [path.join(repo, 'scripts', 'check.mjs')], { cwd: repo, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
+    return { ...r, ran: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : [] };
+  };
+  for (const n of [2, 3]) {
+    const r = apply(repo, n);
+    assert.equal(r.status, 0, `S${n}: ${r.stderr}`);
+    assert.equal(commit(repo, n).status, 0);
+  }
+  const rules = protectionRules(validateConfig(JSON.parse(fs.readFileSync(path.join(repo, '.claude', 'harness.json'), 'utf8'))));
+  for (const rel of ['.npmrc', '.yarnrc', '.yarnrc.yml', 'bunfig.toml']) assert.ok(rules.some((r) => globMatch(r.glob, rel)), `${rel} protected`);
+  const text = fs.readFileSync(path.join(repo, 'scripts', 'check.mjs'), 'utf8');
+  assert.doesNotMatch(text, /"name": ?"format"/, 'the lint script runs Prettier: no generic format step');
+
+  const green = check();
+  assert.equal(green.status, 0, green.stdout);
+  assert.deepEqual(green.ran, ['run lint', 'run typecheck', 'run test']);
+
+  // The agent's edits, uncommitted as the Stop sees them, then committed as CI sees them.
+  for (const [weakened, step, named] of [[{ ...scripts, test: 'exit 0' }, 'test', '"test"'], [{ ...scripts, test: 'vitest run || true' }, 'test', '"test"'],
+    [{ ...scripts, pretest: 'exit 0' }, 'test', '"pretest"'], [{ ...scripts, posttypecheck: 'exit 0' }, 'types', '"posttypecheck"'],
+    // The lint script stands for the format step too: taking Prettier out of it is a change like any other.
+    [{ ...scripts, lint: 'eslint . --max-warnings 0' }, 'lint', '"lint"']]) {
+    write(repo, 'package.json', pkg(weakened));
+    for (const committed of [false, true]) {
+      if (committed) assert.equal(git(repo, 'commit', '-q', '-am', 'weaken').status, 0);
+      const red = check();
+      assert.equal(red.status, 1, red.stdout);
+      assert.match(red.stdout, new RegExp(`^::check:: ${step} ROSSO \\([^\\n]*${named}[^\\n]*setup 3`, 'm'), red.stdout);
+      const script = { lint: 'lint', types: 'typecheck', test: 'test' }[step];
+      assert.ok(!red.ran.includes(`run ${script}`), `the changed ${script} script ran: ${red.ran}`);
+      assert.equal(red.ran.length, 2, `the other steps still ran: ${red.ran}`);
+    }
+    write(repo, 'package.json', pkg(scripts));
+    assert.equal(git(repo, 'commit', '-q', '-am', 'restore').status, 0);
+  }
+  assert.equal(git(repo, 'status', '--porcelain').stdout, '');
+
+  // The way back: a person commits the new script, S3 records it, the check is green again.
+  write(repo, 'package.json', pkg({ ...scripts, test: 'vitest run --reporter dot' }));
+  git(repo, 'commit', '-q', '-am', 'reporter');
+  assert.equal(check().status, 1);
+  const again = apply(repo, 3);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /^~ aggiornato {2}scripts\/check\.mjs$/m);
+  assert.equal(commit(repo, 3).status, 0);
+  assert.equal(check().status, 0);
+  assert.match(apply(repo, 3).stdout, /nessuna modifica/);
+
+  // Without the protection in harness.json (a repo set up before), S3 does not write `<manager> run` steps.
+  const old = project(t, { 'package.json': pkg(scripts), 'package-lock.json': '{}', 'tsconfig.json': '{}', '.gitignore': 'node_modules/\n',
+    '.claude/harness.json': JSON.stringify(validateConfig(JSON.parse(fs.readFileSync(path.join(ASSETS, 'claude', 'harness.node-ts.json'), 'utf8')))),
+    'node_modules/npm/package.json': JSON.stringify({ name: 'npm', bin: { npm: 'bin/npm-cli.js' } }), 'node_modules/npm/bin/npm-cli.js': '' });
+  const s3 = apply(old, 3);
+  assert.equal(s3.status, 0, s3.stderr);
+  assert.doesNotMatch(fs.readFileSync(path.join(old, 'scripts', 'check.mjs'), 'utf8'), /"npm"/);
+  assert.match(s3.stdout, /\.npmrc/);
+  // No `<manager> run` step without scripts to run: nothing to protect.
+  const plain = project(t, NODE_REPO);
+  assert.equal(apply(plain, 2).status, 0);
+  assert.ok(!protectionRules(validateConfig(JSON.parse(fs.readFileSync(path.join(plain, '.claude', 'harness.json'), 'utf8')))).some((r) => globMatch(r.glob, '.npmrc')));
 });
 
 // Field test B3: harness.json, written by JSON.stringify, and the reviewer's command, with double quotes, made

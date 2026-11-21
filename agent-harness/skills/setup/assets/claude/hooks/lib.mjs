@@ -180,6 +180,22 @@ export function loadConfig(root = ROOT) {
   return validateConfig(raw);
 }
 
+// The package.json scripts the single check may run through the package manager, by step, in order of preference
+// (setup S3). Never one that rewrites files or waits for changes: the Stop runs the check. Never "format" (it writes)
+// nor "check" (it nests them).
+export const OWN_SCRIPTS = { format: ['format:check', 'fmt:check', 'prettier:check', 'check:format'], lint: ['lint'], types: ['typecheck', 'type-check', 'types'], test: ['test'] };
+export const PACKAGE_MANAGERS = ['npm', 'pnpm', 'yarn', 'bun'];
+
+/**
+ * What `<manager> run <name>` runs, from a package.json "scripts" value: the script and the pre and post scripts a
+ * manager runs around it, each its value or null when absent. null when "scripts" is not an object. setup records it
+ * in the check step, the check compares it before each run, and the weakening scan compares it across a diff.
+ */
+export function scriptsAround(scripts, name) {
+  if (!isObject(scripts)) return null;
+  return Object.fromEntries([`pre${name}`, name, `post${name}`].map((key) => [key, Object.hasOwn(scripts, key) ? scripts[key] : null]));
+}
+
 /** The programs a hook may start: git, the running Node, and every argv[0] that harness.json names. */
 export function allowedPrograms(config) {
   return new Set(['git', 'node', config.check.argv[0], ...config.fileChecks.flatMap((c) => [c.fix?.[0], c.check?.[0]]).filter(Boolean)]);

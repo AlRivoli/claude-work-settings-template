@@ -6,11 +6,13 @@
 // "OK", with at least check.minTests tests (harness.json, default 1). Exit 0 alone is not proof: test code can end
 // the run with success before a test runs.
 // The steps were written by /agent-harness:setup from the tools the repo declares. This file is protected:
-// only a human changes it. No network, no secrets, no shell.
+// only a human changes it. No network and no secrets. No shell, except inside a `<manager> run <script>` step: the
+// package manager hands the repo's script to a shell. package.json is not protected, so such a step records the
+// script text, with the pre and post scripts around it, and is red without running when package.json differs.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ROOT, loadConfig, runProgram } from '../.claude/hooks/lib.mjs';
+import { PACKAGE_MANAGERS, ROOT, loadConfig, runProgram, scriptsAround } from '../.claude/hooks/lib.mjs';
 
 const STEPS = /* @steps */ [];
 const TIMEOUT_MS = 10 * 60_000;
@@ -38,6 +40,26 @@ function shadowed([python, , module]) {
   if (r.status === 0) return null;
   if (r.status === 3) return r.output.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join('; ');
   return `controllo dei moduli ombreggiati non riuscito (${r.status === null ? 'non parte' : `exit ${r.status}`})`;
+}
+
+/**
+ * Why a `<manager> run <script>` step must not run, or null: package.json is unreadable, or the script or a pre or
+ * post script around it is not the text setup recorded in the step (a step without a record has none).
+ */
+function scriptChanged(step) {
+  if (!PACKAGE_MANAGERS.includes(step.argv[0]) || step.argv[1] !== 'run') return null;
+  let pkg;
+  try {
+    pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8').replace(/^﻿/, ''));
+  } catch {
+    return 'package.json non si legge';
+  }
+  const now = scriptsAround(pkg?.scripts, String(step.argv[2]));
+  if (!now) return 'package.json non ha un oggetto "scripts"';
+  const recorded = step.scripts !== null && typeof step.scripts === 'object' ? step.scripts : {};
+  const changed = Object.keys(now).filter((key) => now[key] !== (Object.hasOwn(recorded, key) ? recorded[key] : null));
+  if (changed.length === 0) return null;
+  return `script di package.json diversi da quelli registrati nel check: ${changed.map((key) => JSON.stringify(key)).join(', ')}. Lo rivede una persona; se va bene, committa package.json e rilancia /agent-harness:setup 3`;
 }
 
 /** Why a green Python test step proves nothing, or null. */
@@ -68,10 +90,11 @@ function missingEvidence(module, output, junit) {
 const failed = [];
 for (const step of STEPS) {
   const viaModule = step.argv[1] === '-m';
-  const shadow = viaModule ? shadowed(step.argv) : null;
-  let why = shadow;
+  // Decided before the step starts: a changed script never runs.
+  const blocked = viaModule ? shadowed(step.argv) : scriptChanged(step);
+  let why = blocked;
   let output = '';
-  if (!shadow) {
+  if (!blocked) {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-harness-check-'));
     try {
       const junit = path.join(scratch, 'junit.xml');

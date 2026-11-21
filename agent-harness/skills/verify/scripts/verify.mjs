@@ -19,7 +19,7 @@ import {
 } from '../../setup/assets/claude/hooks/lib.mjs';
 import * as PLUGIN_LIB from '../../setup/assets/claude/hooks/lib.mjs';
 import {
-  ENV_SECRET_NAMES, EXAMPLES, KEY_NAMES, LAYERS, OUR_HOOK_SCRIPTS, SETTINGS_FRAGMENTS, denyRules, hidesExamples, hookEntries, hookScripts, staleInstructions,
+  ENV_SECRET_NAMES, EXAMPLES, KEY_NAMES, LAYERS, OUR_HOOK_SCRIPTS, SETTINGS_FRAGMENTS, checkSteps, denyRules, hidesExamples, hookEntries, hookScripts, staleInstructions,
 } from '../../setup/scripts/apply-layer.mjs';
 
 class Fatal extends Error {}
@@ -456,32 +456,6 @@ const OWNED_FILES = [
 ];
 
 const MAX_OWNED_BYTES = 64 * 1024 * 1024;
-
-/**
- * The steps of a generated check, cut out of its text so the rest can be compared with the plugin's template, or
- * { problem } when they are not plain data: the steps are code in check.mjs and check.py, and code there would run
- * with the check. Null when the check is not one setup generates.
- */
-function checkSteps(rel, text) {
-  const shapes = {
-    'scripts/check.mjs': [/\/\* @steps \*\/ (\[[\s\S]*?\]);/, '/* @steps */ [];', (s) => s !== null && typeof s === 'object' && !Array.isArray(s)
-      && Object.keys(s).every((k) => k === 'name' || k === 'argv') && typeof s.name === 'string' && Array.isArray(s.argv) && s.argv.every((a) => typeof a === 'string')],
-    'scripts/check.py': [/^STEPS = (\[(?:  # @steps\n[\s\S]*?^\]|\]  # @steps))$/m, 'STEPS = []  # @steps', (s) => Array.isArray(s) && s.length === 2
-      && typeof s[0] === 'string' && Array.isArray(s[1]) && s[1].every((a) => typeof a === 'string')],
-  };
-  if (!shapes[rel]) return null;
-  const [where, empty, isStep] = shapes[rel];
-  const m = text.match(where);
-  if (!m) return { problem: `${rel}: non trovo i passi del check (@steps)` };
-  let steps;
-  try {
-    steps = JSON.parse(m[1].replace(/  # @steps\n/, '\n').replace(/  # @steps$/, '').replace(/,\s*\]$/, ']'));
-  } catch {
-    steps = null;
-  }
-  if (!Array.isArray(steps) || !steps.every(isStep)) return { problem: `${rel}: i passi del check non sono solo dati (nome e argv), e il codice lì gira con il check` };
-  return { text: text.replace(m[0], empty) };
-}
 
 /**
  * Every harness-owned file present in the repo is the plugin's, apart from line endings and a BOM, whatever its

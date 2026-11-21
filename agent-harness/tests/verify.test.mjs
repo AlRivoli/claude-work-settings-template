@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { MANAGER_CONFIG_RULE } from '../skills/setup/scripts/apply-layer.mjs';
 import { APPLY_LAYER, PLUGIN, git, write } from './helpers.mjs';
 
 const VERIFY = path.join(PLUGIN, 'skills', 'verify', 'scripts', 'verify.mjs');
@@ -200,6 +201,27 @@ describe('verify', { concurrency: 4, timeout: 600_000 }, () => {
     commitAll(repo);
     const r = await expectOnly(repo, 'S3');
     assert.match(r.stdout, /scripts\/check\.mjs è diverso da quello del plugin[^\n]*setup 3/);
+  });
+
+  // Security review H1: a `<manager> run` step records the text of its script. Any text, quotes, "$'" and "];"
+  // included, goes into the check as data and comes out of verify's comparison with the plugin's template.
+  it('S3: a check that runs the repo\'s own scripts through its package manager passes, whatever the script text', async () => {
+    const repo = copy();
+    const tricky = `node -e "process.exit([0][0])" && echo $' $$ $& \\ ü ]; done`;
+    editJson(repo, 'package.json', (p) => ({ ...p, packageManager: 'pnpm@10.0.0', scripts: { ...p.scripts, test: tricky } }));
+    editJson(repo, '.claude/harness.json', (c) => ({ ...c, protected: [...c.protected, MANAGER_CONFIG_RULE] }));
+    edit(repo, '.gitignore', (t) => `${t}node_modules/\n`);
+    write(repo, 'node_modules/pnpm/package.json', JSON.stringify({ name: 'pnpm', bin: { pnpm: 'bin/pnpm.cjs' } }));
+    write(repo, 'node_modules/pnpm/bin/pnpm.cjs', '');
+    fs.rmSync(path.join(repo, 'scripts', 'check.mjs'));
+    commitAll(repo);
+    const s3 = apply(repo, 3);
+    assert.equal(s3.status, 0, s3.stderr);
+    commitAll(repo);
+    const check = fs.readFileSync(path.join(repo, 'scripts', 'check.mjs'), 'utf8');
+    assert.ok(check.includes(JSON.stringify(tricky)), 'the script text is recorded as it is');
+    const r = await verify(repo);
+    assert.equal(layers(r.stdout).S3, 'PASS', r.stdout);
   });
 
   it('FAIL: a weakened test is not seen', async () => {
