@@ -42,7 +42,7 @@ argument-hint: "[numeri degli strati, es. 1 2 3; vuoto = propone quelli mancanti
 
    | Strato | Cosa fare |
    | --- | --- |
-   | S1 | Compila i `{{…}}` di `AGENTS.md` con fatti del repo: l'ordine di lettura con file che esistono, i comandi presi dal manifest, la tabella delle cartelle da `git ls-files`, dove lasciare le proposte. Resta sotto le 150 righe. Poi `git add AGENTS.md`. |
+   | S1 | Compila i `{{…}}` di `AGENTS.md` con fatti del repo: l'ordine di lettura con file che esistono, i comandi presi dal manifest, la tabella delle cartelle da `git ls-files`, dove lasciare le proposte. Resta sotto le 150 righe. Poi `git add AGENTS.md`. Se lo script elenca righe che non valgono più (comandi di un altro harness, file che non esistono), mostrale all'umano: le corregge lui, anche quelle di «Quando sbagli» che S11 elenca. |
    | S2 | Mostra `.claude/harness.json` all'umano: profili, CI, check sul file, file protetti. Se vuole cambiarlo, lo cambia lui. |
    | S3 | Mostra i passi generati e le note `!`. Con il repo fidato, lancia il check una volta e riporta l'esito: se è rosso, dillo, ma non correggere il progetto. |
    | S6 | Se `.gitignore` è cambiato, mostra la riga aggiunta (`.claude/settings.local.json`). Su un repo configurato prima che S6 la scrivesse, rilancia lo strato 6: senza, lo Stop si blocca appena esiste quel file. |

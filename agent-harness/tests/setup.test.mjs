@@ -219,6 +219,22 @@ test('setup: S7 names the deny rules that hide .env.example and replaces them on
   assert.match(local.stdout, /settings\.local\.json[^\n]*Read\(\.env\*\)[^\n]*FAIL/);
 });
 
+// Field test B9: S1 and S11 keep an existing AGENTS.md as it is, stale lines of another harness included. They still
+// keep it, but name the lines: a command of that harness, a hook file that does not exist.
+test('setup: S1 and S11 name the AGENTS.md lines of another harness and leave the file as it is', (t) => {
+  const agents = '# AGENTS.md\n\nLo Stop lancia `.claude/hooks/check-all.mjs` e poi `pnpm check`.\n\n## Quando sbagli\n\nProcedura completa: `/ai-native-harness:learn`.\n';
+  const repo = project(t, { ...NODE_REPO, 'AGENTS.md': agents });
+  const s1 = apply(repo, 1);
+  assert.equal(s1.status, 0, s1.stderr);
+  assert.match(s1.stdout, /^! AGENTS\.md[^\n]*riga 3: \.claude\/hooks\/check-all\.mjs[^\n]*riga 7: \/ai-native-harness:learn/m);
+  assert.equal(commit(repo, 1).status, 0);
+  const s11 = apply(repo, 11);
+  assert.equal(s11.status, 0, s11.stderr);
+  assert.match(s11.stdout, /^! AGENTS\.md[^\n]*riga 7: \/ai-native-harness:learn/m);
+  assert.doesNotMatch(s11.stdout, /check-all/, 'S11 names only the lines of «Quando sbagli»');
+  assert.equal(fs.readFileSync(path.join(repo, 'AGENTS.md'), 'utf8'), agents, 'never rewritten');
+});
+
 // Field test B1: .claude/ in a shared .git/info/exclude. The harness files must be tracked: an ignored path is
 // staged with -f (and keeps its executable bit), and a file a broken run left on disk but untracked is staged again.
 test('setup: harness files ignored by info/exclude are still staged, executable bit included; a re-run stages leftovers', (t) => {

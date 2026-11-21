@@ -17,7 +17,9 @@ import { fileURLToPath } from 'node:url';
 import {
   ConfigError, allowedPrograms, canonical, expandBraces, globMatch, isEnvSecret, isInside, loadConfig, protectionRules, resolveProgram, runProgram, sanitize,
 } from '../../setup/assets/claude/hooks/lib.mjs';
-import { ENV_SECRET_NAMES, EXAMPLES, KEY_NAMES, LAYERS, SETTINGS_FRAGMENTS, denyRules, hidesExamples } from '../../setup/scripts/apply-layer.mjs';
+import {
+  ENV_SECRET_NAMES, EXAMPLES, KEY_NAMES, LAYERS, SETTINGS_FRAGMENTS, denyRules, hidesExamples, staleInstructions,
+} from '../../setup/scripts/apply-layer.mjs';
 
 class Fatal extends Error {}
 
@@ -134,6 +136,12 @@ function checkAgents(root) {
     if ((abs !== root && !isInside(root, abs)) || !fs.existsSync(abs)) dead.push(target);
   }
   if (dead.length > 0) fail(1, `link che non portano a un file del repo: ${listed(dead.map((d) => q(d, 60)))}`);
+  // A WARN, not a FAIL: the lines are the person's to rewrite, and setup never touches an existing AGENTS.md.
+  const stale = staleInstructions(root, raw);
+  const where = (list) => listed(list.map((s) => `riga ${s.line} (${s.why.map((w) => q(w, 60)).join(', ')})`));
+  const say = 'istruzioni che non valgono più, comandi di un altro harness o file che non esistono: correggile a mano';
+  if (stale.some((s) => !s.learn)) warn(1, `AGENTS.md ha ${say}: ${where(stale.filter((s) => !s.learn))}`);
+  if (stale.some((s) => s.learn)) warn(11, `AGENTS.md, «Quando sbagli», ha ${say}: ${where(stale.filter((s) => s.learn))}`);
   const claude = readText(root, 'CLAUDE.md');
   if (claude === null || !/^@AGENTS\.md\s*$/m.test(claude)) fail(1, 'CLAUDE.md non importa AGENTS.md: serve la riga «@AGENTS.md»');
 }

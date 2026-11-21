@@ -366,9 +366,49 @@ function foreignHarness(repo) {
   return lines.join('\n');
 }
 
+const FOREIGN_COMMAND = /\/ai-native-harness:[\w-]*/g;
+// Hook and script paths an instruction can name: a file under .claude/hooks or scripts, or a git hook.
+const HOOK_PATH = /(?<![\w./-])((?:\.claude\/hooks\/|scripts\/)[\w./-]*\.(?:mjs|cjs|js|ts|py|sh)|\.githooks\/[\w.-]*[\w-])(?![\w/-])/g;
+
+/**
+ * The lines of an AGENTS.md that no longer hold: a command of another harness (/ai-native-harness:learn), or a hook
+ * or script path that does not exist. [{ line, learn, why }], `learn` inside «## Quando sbagli» (S11). HTML comments
+ * are skipped. Read only: a person rewrites them. Prose about another harness that names no path is not seen.
+ */
+export function staleInstructions(root, text) {
+  const out = [];
+  let comment = false;
+  let learn = false;
+  text.replace(/^﻿/, '').split(/\r?\n/).forEach((raw, i) => {
+    let line = '';
+    for (let rest = raw; rest;) {
+      const at = rest.indexOf(comment ? '-->' : '<!--');
+      if (!comment) line += at === -1 ? rest : rest.slice(0, at);
+      rest = at === -1 ? '' : rest.slice(at + (comment ? 3 : 4));
+      if (at !== -1) comment = !comment;
+    }
+    if (/^#{1,2}\s/.test(line)) learn = /^## Quando sbagli\s*$/.test(line);
+    const missing = [...line.matchAll(HOOK_PATH)].map((m) => m[1])
+      .filter((rel) => !rel.split('/').includes('..') && !fs.existsSync(path.join(root, ...rel.split('/'))));
+    const why = [...new Set([...missing, ...[...line.matchAll(FOREIGN_COMMAND)].map((m) => m[0])])];
+    if (why.length > 0) out.push({ line: i + 1, learn, why });
+  });
+  return out;
+}
+
+/** The setup note for the stale lines of AGENTS.md (all of them, or only those of «Quando sbagli»). */
+function staleNote(ctx, onlyLearn) {
+  const file = path.join(ctx.repo, 'AGENTS.md');
+  if (!fs.existsSync(file)) return;
+  const stale = staleInstructions(ctx.repo, fs.readFileSync(file, 'utf8')).filter((s) => !onlyLearn || s.learn);
+  if (stale.length === 0) return;
+  ctx.notes.push(`AGENTS.md ha istruzioni che non valgono più, comandi di un altro harness o file che non esistono: ${stale.map((s) => `riga ${s.line}: ${s.why.join(', ')}`).join('; ')}. Lo strato non tocca AGENTS.md: correggile a mano`);
+}
+
 function plan(layer, ctx) {
   switch (layer) {
     case 1:
+      staleNote(ctx, false);
       return [
         keep('AGENTS.md', () => asset('AGENTS.template.md')),
         edit('CLAUDE.md', (text) => {
@@ -441,6 +481,7 @@ function plan(layer, ctx) {
       return [LIB, WEAKENING, owned('.claude/agents/adversarial-reviewer.md', 'claude/agents/adversarial-reviewer.md'), owned('.claude/commands/adversarial-review.md', 'claude/commands/adversarial-review.md')];
     case 11:
       if (!ctx.facts.has('AGENTS.md')) throw new Refusal('Manca AGENTS.md: applica prima lo strato 1.');
+      staleNote(ctx, true);
       return [
         keep('docs/harness-log.md', () => asset('harness-log.template.md').replace('{{YYYY-MM-DD}}', today())),
         edit('AGENTS.md', (text) => (/^## Quando sbagli\s*$/m.test(text) ? text : `${text.replace(/\n*$/, '\n\n')}${asset('AGENTS.quando-sbagli.md')}`)),

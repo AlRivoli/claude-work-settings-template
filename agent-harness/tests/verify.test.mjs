@@ -357,6 +357,23 @@ describe('verify', { concurrency: 4, timeout: 600_000 }, () => {
     assert.match(r.stdout, /@AGENTS\.md/);
   });
 
+  // Field test B9: an AGENTS.md left by another harness passed S1 and S11, with a learn command of that harness and
+  // a Stop described with hooks that no longer exist. Lines in HTML comments are not instructions.
+  it('WARN: AGENTS.md lines that name another harness\'s commands or hook files that do not exist', async () => {
+    const repo = copy();
+    edit(repo, 'AGENTS.md', (t) => t.replace('## Limiti di autonomia', 'Lo Stop lancia `.claude/hooks/check-all.mjs`, il pre-commit `.githooks/pre-commit`.\n<!-- `.claude/hooks/old.mjs` -->\n\n## Limiti di autonomia')
+      .concat('Procedura completa: `/ai-native-harness:learn`.\n'));
+    commitAll(repo);
+    const r = await verify(repo);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    for (const [name, status] of Object.entries(layers(r.stdout))) assert.equal(status, ['S1', 'S11'].includes(name) ? 'WARN' : 'PASS', `${name} in\n${r.stdout}`);
+    const lines = fs.readFileSync(path.join(repo, 'AGENTS.md'), 'utf8').split('\n');
+    const at = (needle) => lines.findIndex((l) => l.includes(needle)) + 1;
+    assert.match(r.stdout, new RegExp(`WARN: AGENTS\\.md[^\\n]*riga ${at('check-all.mjs')} \\("\\.claude/hooks/check-all\\.mjs"\\)`));
+    assert.match(r.stdout, new RegExp(`WARN: AGENTS\\.md[^\\n]*riga ${at('/ai-native-harness:')} \\("/ai-native-harness:learn"\\)`));
+    assert.doesNotMatch(r.stdout, /old\.mjs|githooks\/pre-commit"/, 'a comment, or a hook that exists, is not stale');
+  });
+
   it('S9 GitLab: an image without digest fails; a digest pinned more than 90 days ago warns', async () => {
     const repo = copy();
     const sha = 'a'.repeat(64);
