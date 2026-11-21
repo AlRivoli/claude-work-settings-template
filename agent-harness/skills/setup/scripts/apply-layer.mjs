@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOOK_TIMEOUT_S, KEY_NAMES, expandBraces, globMatch, protectionRules, resolveProgram, validateConfig } from '../assets/claude/hooks/lib.mjs';
+import { HOOK_TIMEOUT_S, KEY_NAMES, STATUS_FILE, expandBraces, globMatch, protectionRules, resolveProgram, validateConfig } from '../assets/claude/hooks/lib.mjs';
 
 const ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
 const asset = (rel) => fs.readFileSync(path.join(ASSETS, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -341,6 +341,8 @@ function prettierIgnore(ctx, items) {
   const lines = [...new Set(items.filter((i) => i.kind === 'owned' || machine.includes(i.rel)).map((i) => i.rel).filter((rel) => /\.(?:[cm]?js|json|md|ya?ml)$/.test(rel)))]
     .map((rel) => `/${rel}`);
   if (lines.length === 0) return null;
+  // Written by the audit's write-status.mjs, not by a layer, with the same JSON.stringify, and committed after an audit.
+  lines.push(`/${STATUS_FILE}`);
   return appendLines('.prettierignore', (text) => {
     const have = new Set(text.split(/\r?\n/).map((l) => l.trim()));
     const missing = lines.filter((l) => !have.has(l));

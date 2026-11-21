@@ -296,7 +296,7 @@ test('setup: with Prettier, the files the harness writes in its own format go in
   const lines = text.split('\r\n').filter(Boolean);
   assert.deepEqual(lines.slice(0, 2), ['/*', '!/.claude/'], 'appended after the negation, so the new lines win');
   for (const rel of ['.claude/harness.json', '.claude/hooks/lib.mjs', 'scripts/check.mjs', '.claude/settings.json', '.claude/hooks/guard.mjs',
-    '.claude/commands/adversarial-review.md', '.claude/agents/adversarial-reviewer.md', '.claude/hooks/weakening.mjs']) assert.ok(lines.includes(`/${rel}`), rel);
+    '.claude/commands/adversarial-review.md', '.claude/agents/adversarial-reviewer.md', '.claude/hooks/weakening.mjs', '.claude/harness-status.json']) assert.ok(lines.includes(`/${rel}`), rel);
   assert.equal(new Set(lines).size, lines.length, 'no line twice');
   assert.ok(!lines.some((l) => /AGENTS|harness-log|workflows/.test(l)), 'files the repo adapts stay under Prettier');
   assert.match(apply(repo, 10).stdout, /nessuna modifica/);
