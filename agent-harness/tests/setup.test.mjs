@@ -260,6 +260,11 @@ test('setup: the check runs the repo\'s own scripts through its package manager,
   fakePnpm(fixing);
   assert.deepEqual(argv(buildSteps(repoFacts(fixing), ['node-ts']).steps), { format: 'prettier --check .', lint: 'eslint .', types: 'pnpm run typecheck', test: 'pnpm run test' });
 
+  // npm init's placeholder test script always fails: run, it would keep the Stop red on every turn.
+  const placeholder = nuxt({ ...scripts, test: 'echo "Error: no test specified" && exit 1' });
+  fakePnpm(placeholder);
+  assert.equal(argv(buildSteps(repoFacts(placeholder), ['node-ts']).steps).test, 'vitest run');
+
   // pnpm is not there (on Windows corepack and npm are .cmd files, which need a shell): generic steps, and a note.
   const generic = nuxt(scripts);
   const savedPath = process.env.PATH;

@@ -166,7 +166,8 @@ function ownScriptSteps(facts, notes) {
   const scripts = facts.pkg?.scripts && typeof facts.pkg.scripts === 'object' ? facts.pkg.scripts : {};
   const manager = String(facts.pkg?.packageManager ?? '').match(/^(npm|pnpm|yarn|bun)@/)?.[1] ?? LOCK_MANAGER[Object.keys(LOCK_MANAGER).find(facts.has)] ?? 'npm';
   const found = Object.entries(OWN_SCRIPTS)
-    .map(([name, candidates]) => [name, candidates.find((s) => typeof scripts[s] === 'string' && !/--(?:fix|write|watch)/.test(scripts[s]))])
+    // npm init's placeholder ("no test specified") always fails: it would keep the Stop red.
+    .map(([name, candidates]) => [name, candidates.find((s) => typeof scripts[s] === 'string' && !/--(?:fix|write|watch)|no test specified/.test(scripts[s]))])
     .filter(([, script]) => script);
   if (found.length === 0) return {};
   if (!resolveProgram(manager, facts.root)) {
