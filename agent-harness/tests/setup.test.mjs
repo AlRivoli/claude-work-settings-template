@@ -118,6 +118,16 @@ test('setup: S6 adds the local settings to .gitignore once, keeping the content 
 
 // H-2: pytest 9 reads pytest.toml and .pytest.toml before pyproject.toml; the Python profile protects them like
 // pytest.ini, case variants included (the guard and the CI judge canonical forms).
+// Field test: the Node version file and lefthook's config stayed writable, while the previous harness protected
+// them. The Node version decides which runtime the check and CI use; lefthook's config is a pre-commit gate.
+test('setup: .nvmrc, .node-version and lefthook\'s config are protected; other files are not', () => {
+  const rules = (profile) => protectionRules(validateConfig(JSON.parse(fs.readFileSync(path.join(ASSETS, 'claude', `harness.${profile}.json`), 'utf8'))));
+  const node = rules('node-ts');
+  for (const rel of ['.nvmrc', '.node-version', 'lefthook.yml', '.lefthook.yaml', 'lefthook-local.yml', 'pkg/lefthook.json']) assert.ok(node.some((r) => globMatch(r.glob, canonical(rel))), rel);
+  for (const rel of ['lefthook.yml', 'lefthook-local.toml']) assert.ok(rules('python').some((r) => globMatch(r.glob, canonical(rel))), `python: ${rel}`);
+  for (const rel of ['nvmrc.md', 'lefthook.md', 'src/node-version.ts']) assert.ok(!node.some((r) => globMatch(r.glob, canonical(rel))), rel);
+});
+
 test('setup: the Python profile protects pytest.toml and .pytest.toml, in any folder and any case', () => {
   const rules = protectionRules(validateConfig(JSON.parse(fs.readFileSync(path.join(ASSETS, 'claude', 'harness.python.json'), 'utf8'))));
   for (const rel of ['pytest.toml', '.pytest.toml', 'sub/pytest.toml', 'PYTEST.TOML', 'Sub/.Pytest.Toml']) {

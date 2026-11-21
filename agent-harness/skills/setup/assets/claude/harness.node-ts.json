@@ -15,6 +15,8 @@
     { "glob": "**/{tsconfig.json,tsconfig.*.json,jsconfig.json}", "reason": "Qui si decide quanto è severo il controllo dei tipi: correggi i tipi nel codice. Un cambio di severità che vorresti va nella risposta finale come proposta, e lo applica la persona." },
     { "glob": "**/{vitest.config.*,vitest.workspace.*,jest.config.*,playwright.config.*,knip.json,knip.jsonc,knip.config.*,.dependency-cruiser.*,.mocharc*}", "reason": "Questi file scelgono quali test girano e quali soglie valgono (copertura, codice morto, regole sulle dipendenze). Aggiungi o correggi i test invece di cambiarli." },
     { "glob": "**/{migrations,drizzle,prisma/migrations}/**", "onlyIfCommitted": true, "reason": "Le migration già committate in questo repo sono storia che non si riscrive. Per cambiare lo schema aggiungi un file di migration nuovo." },
+    { "glob": "{.nvmrc,.node-version}", "reason": "Sceglie la versione di Node con cui girano il check e la CI. Se il compito richiede un'altra versione, scrivilo nella risposta finale e lascia decidere all'umano." },
+    { "glob": "**/{lefthook,.lefthook,lefthook-local,.lefthook-local}.{yml,yaml,json,toml}", "reason": "È la configurazione degli hook git di lefthook, un controllo prima del commit: correggi il codice. Una modifica che vorresti va nella risposta finale come proposta, e la applica la persona." },
     { "glob": "**/vite.config.*", "reason": "Oltre alla build contiene il blocco test di Vitest, cioè quali test girano e con quali soglie. Correggi il codice o i test. Se il compito richiede un cambio di build, scrivi nella risposta finale la modifica esatta e lascia decidere all'umano." }
   ],
   "stop": { "maxAttempts": 3, "allowUnattendedSkip": false },
