@@ -454,6 +454,13 @@ test('setup: a script is simple only as one plain command with no pre or post sc
   assert.equal(simpleScript({ 'format:check': 'prettier --check .', 'preformat:check': 'x' }, 'format:check'), null);
   assert.equal(simpleScript({}, 'test'), null);
   assert.equal(simpleScript(undefined, 'test'), null);
+
+  // Security review M-B4-1: a plain text can still start the manager (which reads .npmrc) or a shell through its bin.
+  for (const text of ['turbo run test', 'cross-env CI=1 eslint .', 'npm test', 'npx vitest', 'pnpm run lint', 'pnpx x', 'yarn test', 'bun test', 'bunx x', 'corepack pnpm test',
+    'nx run-many -t test', 'lerna run test', 'npm-run-all lint test', 'run-s lint test', 'run-p lint test', 'concurrently a b', 'cross-env-shell CI=1 x',
+    'dotenv -- vitest', 'dotenv-cli vitest', 'env-cmd vitest', 'wireit', 'Turbo run test']) {
+    assert.equal(simpleScript({ test: text }, 'test'), null, JSON.stringify(text));
+  }
 });
 
 test('setup: a bin resolves only through a declared dependency\'s "bin", to a JS file inside its folder', (t) => {
@@ -514,9 +521,13 @@ test('setup: without a manager, a simple script becomes a JS-file step; one that
   const savedPath = process.env.PATH;
   process.env.PATH = ''; // npm does not start here, on any platform
   try {
-    const own = buildSteps(repoFacts(repo('vitest run')), ['node-ts'], false);
+    const own = buildSteps(repoFacts(repo('vitest run')), ['node-ts'], true);
     assert.deepEqual(own.steps.find((s) => s.name === 'test'), { name: 'test', argv: ['node', 'node_modules/vitest/vitest.mjs', 'run'], script: 'test',
-      scripts: { pretest: null, test: 'vitest run', posttest: null } }, 'no manager, so the .npmrc protection is not needed');
+      scripts: { pretest: null, test: 'vitest run', posttest: null } });
+    // Security review M-B4-1: the bin can still start the manager, which reads .npmrc: without its protection, no step.
+    const unprotected = buildSteps(repoFacts(repo('vitest run')), ['node-ts'], false);
+    assert.deepEqual(unprotected.steps.find((s) => s.name === 'test').argv, ['vitest', 'run']);
+    assert.ok(unprotected.notes.some((n) => /\.npmrc/.test(n)), unprotected.notes.join('\n'));
     for (const text of ['vitest run -w', 'vitest --watch', 'vitest run -u', 'vitest --update']) {
       assert.deepEqual(buildSteps(repoFacts(repo(text)), ['node-ts'], true).steps.find((s) => s.name === 'test').argv, ['vitest', 'run'], text);
     }
@@ -547,7 +558,8 @@ test('setup: on Windows a simple script runs from its bin\'s JS file without a s
   assert.equal(s2.status, 0, s2.stderr);
   assert.equal(commit(repo, 2).status, 0);
   const rules = protectionRules(validateConfig(JSON.parse(fs.readFileSync(path.join(repo, '.claude', 'harness.json'), 'utf8'))));
-  assert.ok(!rules.some((r) => globMatch(r.glob, '.npmrc')), 'no manager runs: .npmrc is not protected');
+  // Security review M-B4-1: the step runs no manager, but its bin could start one, and that one reads .npmrc.
+  assert.ok(rules.some((r) => globMatch(r.glob, '.npmrc')), '.npmrc is protected');
   const s3 = apply(repo, 3);
   assert.equal(s3.status, 0, s3.stderr);
   assert.match(s3.stdout, /\(test\) girano dal file JS[^\n]*npm_\*[^\n]*node_modules\/\.bin/, s3.stdout);

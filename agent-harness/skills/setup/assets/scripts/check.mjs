@@ -8,12 +8,13 @@
 // The steps were written by /agent-harness:setup from the tools the repo declares. This file is protected:
 // only a human changes it. It holds no secret and opens no connection itself, but every step runs the repo's code
 // (tests, configs, scripts) with the rights and the environment of whoever starts it: what that code reaches, the
-// network included, is not limited here. No shell, except inside a `<manager> run <script>` step: the package
-// manager hands the repo's script to a shell, and a manager started through corepack may download itself first.
-// package.json is not protected, so such a step records the script text, with the pre and post scripts around it,
-// and is red without running when package.json differs. Where the manager needs a shell (on Windows its shims are
-// .cmd files), a script made of one plain command runs as `node node_modules/<pkg>/<bin file> <args>`, without a
-// shell, and records its script ("script") the same way.
+// network included, is not limited here. The check starts no shell itself, but a `<manager> run <script>` step does:
+// the package manager hands the repo's script to a shell, and a manager started through corepack may download itself
+// first. package.json is not protected, so such a step records the script text, with the pre and post scripts around
+// it, and is red without running when package.json differs. Where the manager needs a shell (on Windows its shims are
+// .cmd files), a script made of one plain command runs as `node node_modules/<pkg>/<bin file> <args>`, and records
+// its script ("script") the same way. "Without a shell" holds for the step only: a tool that starts other commands
+// can start a shell or the manager, which reads .npmrc, so that file stays protected.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

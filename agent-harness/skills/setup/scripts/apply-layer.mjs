@@ -179,7 +179,8 @@ export function buildConfig(facts, profiles, ci) {
     stop: parts[0].stop,
     output: parts[0].output,
   };
-  if (profiles.includes('node-ts') && Object.values(ownScriptSteps(facts, [], true)).some(isManagerRun)) config.protected.push(MANAGER_CONFIG_RULE);
+  // Any step that runs a repo script, `<manager> run` or from its bin's JS file: that bin can start the manager too.
+  if (profiles.includes('node-ts') && Object.keys(ownScriptSteps(facts, [], true)).length > 0) config.protected.push(MANAGER_CONFIG_RULE);
   validateConfig(config);
   return config;
 }
@@ -193,17 +194,22 @@ const LOCK_MANAGER = { 'pnpm-lock.yaml': 'pnpm', 'yarn.lock': 'yarn', 'bun.lock'
 // operator, redirection, variable ($VAR, %VAR%), quote, escape, glob or ~ that a shell would read and nothing here does.
 const SIMPLE_TOKEN = /^[\w./:=@+,-]+$/;
 const BIN_NAME = /^[A-Za-z0-9][\w.+-]{0,63}$/;
+// Bins that run other commands: package managers and task runners start the repo's scripts through the manager (which
+// reads .npmrc: node-options, script-shell), env setters start their command, often through a shell. Without a shell
+// in the step, these would bring one back.
+const LAUNCHERS = new Set(['npm', 'npx', 'pnpm', 'pnpx', 'yarn', 'bun', 'bunx', 'corepack', 'turbo', 'nx', 'lerna', 'npm-run-all', 'run-s', 'run-p',
+  'concurrently', 'cross-env', 'cross-env-shell', 'dotenv', 'dotenv-cli', 'env-cmd', 'wireit']);
 
 /**
  * The tokens of package.json script `name` when it is one plain command, or null. Its first token is a bin name (so
- * never `FOO=1`, a path or an option), and no pre or post script is around it: npm would run them, a step without the
- * manager does not. Anything else is null and the check keeps its generic step.
+ * never `FOO=1`, a path or an option) and not a launcher of other commands, and no pre or post script is around it:
+ * npm would run them, a step without the manager does not. Anything else is null and the check keeps its generic step.
  */
 export function simpleScript(scripts, name) {
   const text = scripts?.[name];
   if (typeof text !== 'string' || Object.hasOwn(scripts, `pre${name}`) || Object.hasOwn(scripts, `post${name}`)) return null;
   const tokens = text.trim().split(/[ \t]+/);
-  return tokens.length <= 50 && BIN_NAME.test(tokens[0]) && tokens.every((t) => t.length <= 500 && SIMPLE_TOKEN.test(t)) ? tokens : null;
+  return tokens.length <= 50 && BIN_NAME.test(tokens[0]) && !LAUNCHERS.has(tokens[0].toLowerCase()) && tokens.every((t) => t.length <= 500 && SIMPLE_TOKEN.test(t)) ? tokens : null;
 }
 
 // A dependency name as a folder of node_modules: scoped or not, never "." or "..".
@@ -262,7 +268,8 @@ function nodeEntryStep(facts, name, script) {
  * The steps that run the repo's own scripts (OWN_SCRIPTS) through its package manager ("packageManager", else the
  * lockfile): they carry its flags (--max-warnings, a framework's typecheck). When the manager does not start without
  * a shell here (on Windows npm and corepack's shims are .cmd files), only the simple scripts run, from their tool's JS
- * file (nodeEntryStep). None when harness.json does not protect the manager's configuration (`managerConfigProtected`).
+ * file (nodeEntryStep). None when harness.json does not protect the manager's configuration (`managerConfigProtected`),
+ * JS-file steps included: their tool can still start the manager or other bins, which read .npmrc.
  * SECURITY: `<manager> run` hands the script to a shell. The script is the repo's code, which the check already runs
  * (tests, configs); the program started is still one name, the manager, resolved like any other step. package.json
  * is not protected: each step records the script text with its pre and post scripts, and the check compares them.
@@ -277,18 +284,18 @@ function ownScriptSteps(facts, notes, managerConfigProtected) {
     .filter(([, script]) => script);
   if (found.length === 0) return {};
   const left = `gli script del repo (${found.map(([, s]) => s).join(', ')}) restano fuori`;
+  if (!managerConfigProtected) {
+    notes.push(`${left}: .claude/harness.json non protegge ${MANAGER_CONFIG_FILES.join(', ')}, che decidono come ${manager} e i suoi strumenti li lanciano. Il check usa i passi generici; per gli script del repo una persona aggiunge a "protected" la regola sul glob ${MANAGER_CONFIG_RULE.glob}, poi cancella il check e rilancia lo strato 3`);
+    return {};
+  }
   if (!resolveProgram(manager, facts.root)) {
-    // No manager, so no shell and no .npmrc: the protection of the manager's configuration is not needed here.
+    // No manager in the step, but its tool can still start one or another bin, and those read .npmrc: kept protected.
     const steps = Object.fromEntries(found.map(([name, script]) => [name, nodeEntryStep(facts, name, script)]).filter(([, step]) => step));
     const out = found.filter(([name]) => !steps[name]).map(([, s]) => s);
     const run = Object.values(steps).map((s) => s.script);
-    if (out.length > 0) notes.push(`gli script del repo (${out.join(', ')}) restano fuori: ${manager} non si avvia senza shell qui (su Windows npm e corepack sono file .cmd) e quegli script non sono un solo comando semplice di una dipendenza dichiarata, quindi il check usa i passi generici, che non hanno le loro opzioni`);
-    if (run.length > 0) notes.push(`gli script del repo (${run.join(', ')}) girano dal file JS del loro strumento, senza ${manager} e senza shell: niente variabili npm_* né node_modules/.bin nel PATH, quindi uno script che ne dipende, o uno strumento che lancia altri comandi, può comportarsi diversamente che con ${manager} run`);
+    if (out.length > 0) notes.push(`gli script del repo (${out.join(', ')}) restano fuori: ${manager} non si avvia senza shell qui (su Windows npm e corepack sono file .cmd) e quegli script non sono un solo comando semplice di una dipendenza dichiarata, o lo lanciano un gestore o un lanciatore di altri comandi (turbo, cross-env, …), quindi il check usa i passi generici, che non hanno le loro opzioni`);
+    if (run.length > 0) notes.push(`gli script del repo (${run.join(', ')}) girano dal file JS del loro strumento, senza ${manager} e senza shell nel passo (uno strumento che lancia altri comandi può usarne una): niente variabili npm_* né node_modules/.bin nel PATH, quindi uno script che ne dipende può comportarsi diversamente che con ${manager} run`);
     return steps;
-  }
-  if (!managerConfigProtected) {
-    notes.push(`${left}: .claude/harness.json non protegge ${MANAGER_CONFIG_FILES.join(', ')}, che decidono come ${manager} li lancia. Il check usa i passi generici; per gli script del repo una persona aggiunge a "protected" la regola sul glob ${MANAGER_CONFIG_RULE.glob}, poi cancella il check e rilancia lo strato 3`);
-    return {};
   }
   return Object.fromEntries(found.map(([name, script]) => [name, { name, argv: [manager, 'run', script], scripts: scriptsAround(scripts, script), text: scripts[script] }]));
 }
