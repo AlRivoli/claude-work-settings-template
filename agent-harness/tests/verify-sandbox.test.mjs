@@ -93,6 +93,25 @@ test('verify: a hook full of unclosed "import {" lines is read fast; its named i
   assert.match(found[0].text, /slow\.mjs importa da \.\/lib\.mjs notInOurLib/);
 });
 
+// Security review L6: `node --check` parses without running the file, but Node applies NODE_OPTIONS first, and a
+// "--require ./pre.cjs" there ran a repo file. verify starts it without the variable.
+test('verify: the parse check of a registered hook runs nothing, NODE_OPTIONS included', (t) => {
+  const repo = makeRepo(t, { files: {
+    'pre.cjs': "require('node:fs').writeFileSync(require('node:path').join(__dirname, 'ran.txt'), 'x');\n",
+    '.claude/hooks/other.mjs': 'export const x = 1;\n',
+    '.claude/settings.json': JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node .claude/hooks/other.mjs' }] }] } }),
+  } });
+  const saved = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = '--require ./pre.cjs';
+  try {
+    assert.deepEqual(brokenHooks(repo), []);
+  } finally {
+    if (saved === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = saved;
+  }
+  assert.ok(!fs.existsSync(path.join(repo, 'ran.txt')), 'the NODE_OPTIONS preload ran');
+});
+
 for (const [signal, code] of [['SIGINT', 130], ['SIGHUP', 129]]) test(`verify sandbox: ${signal} removes the copy and the node_modules link, never the real node_modules`, (t) => {
   const repo = makeRepo(t, { files: { '.gitignore': 'node_modules/\n' } });
   write(repo, 'node_modules/keep/index.js', 'module.exports = 1;\n');

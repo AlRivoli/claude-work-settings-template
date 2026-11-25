@@ -6,9 +6,12 @@
 // "OK", with at least check.minTests tests (harness.json, default 1). Exit 0 alone is not proof: test code can end
 // the run with success before a test runs.
 // The steps were written by /agent-harness:setup from the tools the repo declares. This file is protected:
-// only a human changes it. No network and no secrets. No shell, except inside a `<manager> run <script>` step: the
-// package manager hands the repo's script to a shell. package.json is not protected, so such a step records the
-// script text, with the pre and post scripts around it, and is red without running when package.json differs.
+// only a human changes it. It holds no secret and opens no connection itself, but every step runs the repo's code
+// (tests, configs, scripts) with the rights and the environment of whoever starts it: what that code reaches, the
+// network included, is not limited here. No shell, except inside a `<manager> run <script>` step: the package
+// manager hands the repo's script to a shell, and a manager started through corepack may download itself first.
+// package.json is not protected, so such a step records the script text, with the pre and post scripts around it,
+// and is red without running when package.json differs.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

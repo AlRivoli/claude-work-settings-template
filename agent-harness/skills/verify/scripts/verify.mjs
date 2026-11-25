@@ -295,8 +295,10 @@ const EVENT_LAYER = { PreToolUse: 4, PostToolUse: 5, Stop: 6, SubagentStop: 6 };
 function hookScriptProblem(root, script, ourLib) {
   if (!isRegularFile(root, script)) return `${script} non esiste o non è un file regolare`;
   if (!/\.(?:mjs|cjs|js)$/.test(script)) return null;
-  // --check only parses the file: no import is loaded, no line of it runs.
-  const r = spawnSync(process.execPath, ['--check', path.join(root, ...script.split('/'))], { cwd: root, shell: false, timeout: 30_000, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] });
+  // --check only parses the file: no import is loaded, no line of it runs. Node still applies NODE_OPTIONS first, and
+  // "--require ./pre.cjs" or "--import" there would run code even with --check: the variable is left out, in any case.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'NODE_OPTIONS'));
+  const r = spawnSync(process.execPath, ['--check', path.join(root, ...script.split('/'))], { cwd: root, env, shell: false, timeout: 30_000, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] });
   if (r.status !== 0) return `${script} non passa node --check (errore di sintassi)`;
   if (!ourLib || path.posix.dirname(script) !== '.claude/hooks') return null;
   const names = [...(readText(root, script) ?? '').matchAll(NAMED_LIB_IMPORT)]
