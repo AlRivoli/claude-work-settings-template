@@ -1230,6 +1230,16 @@ test('structure: the docs call protected-files informative and name the real gat
   for (const doc of [read('README.md'), read('skills', 'setup', 'SKILL.md')]) assert.match(doc, /informativ/);
 });
 
+// Security review L6 and L-B4-4: a person reads the check's header before deciding. The steps run the repo's code with
+// the caller's environment and network, so no template promises "no network".
+test('structure: the check templates do not promise what the repo\'s code can break', () => {
+  for (const file of ['check.mjs', 'check.py']) {
+    const header = fs.readFileSync(path.join(ASSETS, 'scripts', file), 'utf8').split(/^import /m)[0];
+    assert.doesNotMatch(header, /no network/i, file);
+    assert.match(header, /network included, is not limited here/, file);
+  }
+});
+
 test('structure: the commands the skills name exist in the plugin', () => {
   const skills = fs.readdirSync(path.join(PLUGIN, 'skills'));
   for (const file of pluginFiles().filter((f) => /\.(md|mjs)$/.test(f))) {
