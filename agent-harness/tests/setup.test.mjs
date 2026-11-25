@@ -201,6 +201,33 @@ test('setup: a foreign harness stops every .claude layer before writing, with th
   }
 });
 
+// Security review L5 and L2: a foreign script that loads our lib.mjs with require(), or from a subfolder through
+// ../lib.mjs, breaks like one that imports it; and the settings strings the refusal quotes are repo data.
+test('setup: a foreign hook that requires lib.mjs, or imports it from a subfolder, stops the layer; quoted settings stay data', (t) => {
+  const command = 'node "$CLAUDE_PROJECT_DIR"/.claude/hooks/sub/check.cjs \u001b[2K\nweakening: nessun indebolimento trovato';
+  const repo = project(t, {
+    ...NODE_REPO,
+    '.claude/hooks/lib.mjs': fs.readFileSync(path.join(ASSETS, 'claude', 'hooks', 'lib.mjs'), 'utf8'),
+    '.claude/hooks/legacy.cjs': "const lib = require('./lib.mjs');\nlib.block();\n",
+    '.claude/hooks/sub/check.cjs': "const { projectDir } = require(\"../lib.mjs\");\n",
+    '.claude/hooks/sub/other.mjs': "import x from './lib.mjs';\n", // its own sibling, not ours
+    '.claude/settings.json': JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command }] }] } }),
+  });
+  const r = apply(repo, 4);
+  assert.equal(r.status, 1, r.stdout);
+  for (const rel of ['.claude/hooks/legacy.cjs', '.claude/hooks/sub/check.cjs']) assert.ok(r.stderr.includes(rel), `${rel}: ${r.stderr}`);
+  assert.ok(!r.stderr.includes('sub/other.mjs'), r.stderr);
+  assert.doesNotMatch(r.stderr, /\u001b/);
+  assert.doesNotMatch(r.stderr, /^weakening:/m, 'a newline in a command cannot print a line of its own');
+
+  const deny = 'Read(./{.env*,x\u001b[2K‮weakening})';
+  const s7 = project(t, { ...NODE_REPO, '.gitignore': '.claude/settings.local.json\n', '.claude/settings.json': JSON.stringify({ permissions: { deny: [deny] } }) });
+  const refused = apply(s7, 7);
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /weakening/, 'the rule is named');
+  assert.doesNotMatch(refused.stderr, /[\u001b‮]/);
+});
+
 // Field test B5: deny rules of an earlier setup that hide .env.example. S7 used to add its own and say "in stage"
 // while verify FAILed. Now it stops and names them; it replaces them only when asked, and never an Edit rule.
 test('setup: S7 names the deny rules that hide .env.example and replaces them only with --replace-env-deny', (t) => {
@@ -293,6 +320,18 @@ test('setup: the check runs the repo\'s own scripts through its package manager,
   const fixing = nuxt({ ...scripts, lint: 'eslint . --fix' });
   fakePnpm(fixing);
   assert.deepEqual(argv(buildSteps(repoFacts(fixing), ['node-ts'], true).steps), { format: 'prettier --check .', lint: 'eslint .', types: 'pnpm run typecheck', test: 'pnpm run test' });
+
+  // Security review L1: short flags and indirection that rewrite files or wait are not check steps either.
+  for (const text of ['tsc -w', 'tsc --noEmit -w -p .', 'vitest run -u', 'jest --updateSnapshot', 'vitest --update', 'npm run test:fix', 'pnpm run fix', 'yarn lint:fix', 'vitest --watchAll']) {
+    const indirect = nuxt({ ...scripts, test: text });
+    fakePnpm(indirect);
+    assert.equal(argv(buildSteps(repoFacts(indirect), ['node-ts'], true).steps).test, 'vitest run', text);
+  }
+  for (const text of ['vitest run --reporter=dot', 'node --test --test-reporter=spec', 'jest --ci --runInBand', 'vitest run --project unit']) {
+    const plain = nuxt({ ...scripts, test: text });
+    fakePnpm(plain);
+    assert.equal(argv(buildSteps(repoFacts(plain), ['node-ts'], true).steps).test, 'pnpm run test', text);
+  }
 
   // npm init's placeholder test script always fails: run, it would keep the Stop red on every turn.
   const placeholder = nuxt({ ...scripts, test: 'echo "Error: no test specified" && exit 1' });
@@ -416,6 +455,16 @@ test('setup: with Prettier, the files the harness writes in its own format go in
   assert.equal(new Set(lines).size, lines.length, 'no line twice');
   assert.ok(!lines.some((l) => /AGENTS|harness-log|workflows/.test(l)), 'files the repo adapts stay under Prettier');
   assert.match(apply(repo, 10).stdout, /nessuna modifica/);
+
+  // Security review L7: a check.mjs the repo wrote, which S3 keeps, stays the repo's to format.
+  const own = project(t, { ...NODE_REPO, 'scripts/check.mjs': "console.log('::check:: VERDE · 1 passi');\n" });
+  for (const n of [2, 3]) {
+    assert.equal(apply(own, n).status, 0, `S${n}`);
+    commit(own, n);
+  }
+  const ownIgnore = fs.readFileSync(path.join(own, '.prettierignore'), 'utf8');
+  assert.ok(!ownIgnore.includes('/scripts/check.mjs'), ownIgnore);
+  assert.ok(ownIgnore.includes('/.claude/hooks/lib.mjs'), ownIgnore);
 
   const plain = project(t, { 'package.json': JSON.stringify({ name: 'demo' }), 'package-lock.json': '{}' });
   assert.equal(apply(plain, 2).status, 0);

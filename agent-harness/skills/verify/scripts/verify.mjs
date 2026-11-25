@@ -19,7 +19,7 @@ import {
 } from '../../setup/assets/claude/hooks/lib.mjs';
 import * as PLUGIN_LIB from '../../setup/assets/claude/hooks/lib.mjs';
 import {
-  ENV_SECRET_NAMES, EXAMPLES, KEY_NAMES, LAYERS, OUR_HOOK_SCRIPTS, SETTINGS_FRAGMENTS, checkSteps, denyRules, hidesExamples, hookEntries, hookScripts, staleInstructions,
+  ENV_SECRET_NAMES, EXAMPLES, KEY_NAMES, LAYERS, OUR_HOOK_SCRIPTS, SETTINGS_FRAGMENTS, checkSteps, denyRules, hidesExamples, hookEntries, hookScripts, q, staleInstructions,
 } from '../../setup/scripts/apply-layer.mjs';
 
 class Fatal extends Error {}
@@ -36,8 +36,6 @@ const SCRIPT_LAYERS = { 'guard.mjs': [4, 7], 'file-check.mjs': [5], 'stop-check.
 const findings = Object.fromEntries(Object.keys(LAYERS).map((n) => [n, []]));
 const fail = (n, text) => findings[n].push({ level: 'FAIL', text });
 const warn = (n, text) => findings[n].push({ level: 'WARN', text });
-// Repo data in a message: one line, no control characters, short.
-const q = (v, max = 80) => JSON.stringify(sanitize(String(v)).replace(/\n/g, ' ').slice(0, max));
 // A CODEOWNERS owner: @user, @org/team or an e-mail.
 const isOwner = (o) => /^@\S|^[^@\s]+@[^@\s]+$/.test(o);
 const listed = (items, max = 5) => items.slice(0, max).join(', ') + (items.length > max ? ` e altri ${items.length - max}` : '');

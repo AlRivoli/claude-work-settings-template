@@ -14,14 +14,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  HOOK_TIMEOUT_S, KEY_NAMES, OWN_SCRIPTS, PACKAGE_MANAGERS, STATUS_FILE, canonical, expandBraces, globMatch, isEnvSecret, isKeyFile, protectionRules, resolveProgram, scriptsAround,
-  validateConfig,
+  HOOK_TIMEOUT_S, KEY_NAMES, OWN_SCRIPTS, PACKAGE_MANAGERS, STATUS_FILE, canonical, expandBraces, globMatch, isEnvSecret, isKeyFile, protectionRules, resolveProgram, sanitize,
+  scriptsAround, validateConfig,
 } from '../assets/claude/hooks/lib.mjs';
 
 const ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
 const asset = (rel) => fs.readFileSync(path.join(ASSETS, rel), 'utf8').replace(/\r\n/g, '\n');
 
 class Refusal extends Error {}
+
+/** A repo string (a settings value, a file name) quoted for a message: cleaned, on one line, cut. verify uses it too. */
+export const q = (v, max = 80) => JSON.stringify(sanitize(String(v)).replace(/\n/g, ' ').slice(0, max));
 
 export const LAYERS = {
   1: { title: 'AGENTS.md: come leggere il repo e limiti di autonomia', commit: 'docs(harness): add AGENTS.md with reading order and autonomy limits (S1)' },
@@ -181,6 +184,9 @@ export function buildConfig(facts, profiles, ci) {
   return config;
 }
 
+// A script that writes files (--fix, --write, -u, --update, another script named *fix), waits for changes (--watch,
+// -w), or is npm init's placeholder.
+const REWRITES_OR_WAITS = /--(?:fix|write|watch|update)|(?:^|\s)-[wu](?=\s|$)|\b(?:run|yarn|pnpm|bun)\s+\S*fix\b|no test specified/;
 const LOCK_MANAGER = { 'pnpm-lock.yaml': 'pnpm', 'yarn.lock': 'yarn', 'bun.lock': 'bun', 'bun.lockb': 'bun', 'package-lock.json': 'npm' };
 
 /**
@@ -197,7 +203,7 @@ function ownScriptSteps(facts, notes, managerConfigProtected) {
   const manager = String(facts.pkg?.packageManager ?? '').match(/^(npm|pnpm|yarn|bun)@/)?.[1] ?? LOCK_MANAGER[Object.keys(LOCK_MANAGER).find(facts.has)] ?? 'npm';
   const found = Object.entries(OWN_SCRIPTS)
     // npm init's placeholder ("no test specified") always fails: it would keep the Stop red.
-    .map(([name, candidates]) => [name, candidates.find((s) => typeof scripts[s] === 'string' && !/--(?:fix|write|watch)|no test specified/.test(scripts[s]))])
+    .map(([name, candidates]) => [name, candidates.find((s) => typeof scripts[s] === 'string' && !REWRITES_OR_WAITS.test(scripts[s]))])
     .filter(([, script]) => script);
   if (found.length === 0) return {};
   const left = `gli script del repo (${found.map(([, s]) => s).join(', ')}) restano fuori`;
@@ -408,7 +414,10 @@ const PRETTIER_HEADER = '# agent-harness: files it writes in its own format, com
 function prettierIgnore(ctx, items) {
   const { facts, repo } = ctx;
   if (!facts.isNode || !(facts.nodeDep('prettier') || facts.pkg?.prettier !== undefined || fs.readdirSync(repo).some((f) => PRETTIER_CONFIG.test(f)))) return null;
-  const machine = ['.claude/harness.json', '.claude/settings.json', 'scripts/check.mjs'];
+  // A scripts/check.mjs without the steps marker is the repo's own, which S3 keeps: the repo formats it.
+  const check = path.join(repo, 'scripts', 'check.mjs');
+  const ownCheck = fs.existsSync(check) && !textOf(check).includes('/* @steps */');
+  const machine = ['.claude/harness.json', '.claude/settings.json', ...(ownCheck ? [] : ['scripts/check.mjs'])];
   const lines = [...new Set(items.filter((i) => i.kind === 'owned' || machine.includes(i.rel)).map((i) => i.rel).filter((rel) => /\.(?:[cm]?js|json|md|ya?ml)$/.test(rel)))]
     .map((rel) => `/${rel}`);
   if (lines.length === 0) return null;
@@ -455,7 +464,9 @@ function needConfig(ctx) {
 // The scripts this plugin installs in .claude/hooks: any other script there is not ours.
 export const OUR_HOOK_SCRIPTS = new Set(['lib.mjs', 'guard.mjs', 'file-check.mjs', 'stop-check.mjs', 'weakening.mjs', 'pre-commit.mjs', 'py-shadow.py']);
 const SCRIPT_PATH = /(?:\$\{?CLAUDE_PROJECT_DIR\}?"?[\\/]|(?<=^|[\s"'])(?:\.[\\/])?)((?:[\w.-]+[\\/])*[\w.-]+\.(?:mjs|cjs|js|py|sh))(?=$|[\s"'])/g;
-const IMPORTS_LIB = /\bfrom\s*["']\.\/lib\.mjs["']|\bimport\s*\(\s*["']\.\/lib\.mjs["']/;
+/** True when a script `depth` folders below .claude/hooks loads lib.mjs there: import, import() or require(). */
+const importsLib = (text, depth) => new RegExp(String.raw`(?:\bfrom\s*|\b(?:import|require)\s*\(\s*)["']${depth === 0 ? String.raw`\./` : String.raw`(?:\.\./){${depth}}`}lib\.mjs["']`).test(text);
+const MAX_HOOK_ENTRIES = 1000;
 
 /** The repo files a hook command runs, as paths relative to the root: `node "$CLAUDE_PROJECT_DIR"/.claude/hooks/x.mjs`, quoted either way, or relative. */
 export function hookScripts(command) {
@@ -486,19 +497,25 @@ function foreignHarness(repo) {
   const foreignConfig = raw !== null && !(raw.version === 1 && Array.isArray(raw.check?.argv));
   const libFile = path.join(hooksDir, 'lib.mjs');
   const foreignLib = fs.existsSync(libFile) && !textOf(libFile).startsWith('// agent-harness:');
-  const dependents = (fs.existsSync(hooksDir) ? fs.readdirSync(hooksDir) : [])
-    .filter((name) => /\.(?:mjs|cjs|js)$/.test(name) && !OUR_HOOK_SCRIPTS.has(name) && fs.statSync(path.join(hooksDir, name)).isFile() && IMPORTS_LIB.test(textOf(path.join(hooksDir, name))))
-    .map((name) => `.claude/hooks/${name}`);
+  // Subfolders too, bounded: a script there reaches our lib.mjs through ../lib.mjs. Links are not followed.
+  const dependents = (fs.existsSync(hooksDir) ? fs.readdirSync(hooksDir, { recursive: true }).slice(0, MAX_HOOK_ENTRIES) : [])
+    .map((entry) => String(entry).split(path.sep).join('/'))
+    .filter((rel) => {
+      const depth = rel.split('/').length - 1;
+      const file = path.join(hooksDir, ...rel.split('/'));
+      return /\.(?:mjs|cjs|js)$/.test(rel) && !(depth === 0 && OUR_HOOK_SCRIPTS.has(rel)) && fs.lstatSync(file).isFile() && importsLib(textOf(file), depth);
+    })
+    .map((rel) => `.claude/hooks/${rel}`);
   if (!foreignConfig && !foreignLib && dependents.length === 0) return null;
   const registered = ['.claude/settings.json', '.claude/settings.local.json'].flatMap((rel) => hookEntries(readJson(path.join(repo, ...rel.split('/'))))
     .filter((h) => hookScripts(h.command).some((s) => s.startsWith('.claude/hooks/') && !OUR_HOOK_SCRIPTS.has(s.slice('.claude/hooks/'.length))))
-    .map((h) => `${rel}: ${h.event}${h.matcher ? ` su ${h.matcher}` : ''} → ${h.command.slice(0, 120)}`));
+    .map((h) => `${rel}: ${q(`${h.event}${h.matcher ? ` su ${h.matcher}` : ''}`, 60)} → ${q(h.command, 120)}`));
   const lines = [
     'In .claude c\'è la configurazione di un altro harness: non scrivo niente, perché i suoi hook importano .claude/hooks/lib.mjs e quel nome lo usa anche agent-harness.',
     'Per migrare, su questo ramo e in un commit tuo (chore: remove the previous harness):',
     ...(foreignConfig ? ['- togli .claude/harness.json: ha lo schema di un altro harness (git rm .claude/harness.json)'] : []),
     ...(foreignLib ? ['- togli .claude/hooks/lib.mjs: non è quello di agent-harness'] : []),
-    ...dependents.map((rel) => `- togli ${rel}: importa ./lib.mjs`),
+    ...dependents.map((rel) => `- togli ${q(rel)}: carica .claude/hooks/lib.mjs`),
     ...registered.map((r) => `- togli la registrazione da ${r}`),
     'Le altre parti di quell\'harness (regole deny, pre-commit, CI, AGENTS.md) restano: rivedile prima del commit. Poi rilancia questo strato.',
   ];
@@ -610,21 +627,21 @@ function plan(layer, ctx) {
       const broad = shared.filter((rule) => !safeToReplace(rule));
       if (broad.length > 0) {
         throw new Refusal([
-          `.claude/settings.json ha regole deny che ${why} e che negano più dei .env del repo: ${broad.join(', ')}.`,
+          `.claude/settings.json ha regole deny che ${why} e che negano più dei .env del repo: ${broad.map((r) => q(r)).join(', ')}.`,
           'Lo strato non le toglie, nemmeno con --replace-env-deny: toglile o restringile a mano (es. Read(./secrets/**) al posto di Read(./*)) in un commit tuo, poi rilancia lo strato.',
         ].join('\n'));
       }
       // Never weakened in silence: the narrower set replaces them only after a person said yes.
       if (shared.length > 0 && !ctx.replaceEnvDeny) {
         throw new Refusal([
-          `.claude/settings.json ha regole deny sui .env del repo che ${why}: ${shared.join(', ')}.`,
+          `.claude/settings.json ha regole deny sui .env del repo che ${why}: ${shared.map((r) => q(r)).join(', ')}.`,
           'Con queste, /agent-harness:verify dà FAIL su S7. Con --replace-env-deny lo strato toglie solo queste e le sostituisce con le regole per nome dei .env veri (.env, .env.local, .env.production, …) più l\'hook guard.mjs, che nega in lettura anche le varianti non elencate (.env.bak, .env.foo).',
           'Limite: quelle varianti restano negate solo finché gli hook sono attivi (niente "disableAllHooks", Node installato).',
           'Se l\'umano è d\'accordo, rilancia con --replace-env-deny. Le regole deny di Edit restano come sono.',
         ].join('\n'));
       }
-      if (shared.length > 0) ctx.notes.push(`tolte da .claude/settings.json le regole deny che ${why}: ${shared.join(', ')}. I .env veri restano negati per nome; le varianti non elencate (.env.bak, .env.foo) le nega guard.mjs, solo con gli hook attivi`);
-      if (local.length > 0) ctx.notes.push(`.claude/settings.local.json ha regole deny che ${why}: ${local.join(', ')}. Quel file è locale e non lo tocco: verify darà FAIL su S7 finché una persona non le toglie`);
+      if (shared.length > 0) ctx.notes.push(`tolte da .claude/settings.json le regole deny che ${why}: ${shared.map((r) => q(r)).join(', ')}. I .env veri restano negati per nome; le varianti non elencate (.env.bak, .env.foo) le nega guard.mjs, solo con gli hook attivi`);
+      if (local.length > 0) ctx.notes.push(`.claude/settings.local.json ha regole deny che ${why}: ${local.map((r) => q(r)).join(', ')}. Quel file è locale e non lo tocco: verify darà FAIL su S7 finché una persona non le toglie`);
       return [LIB, GUARD, settingsEdit(7, shared)];
     }
     case 8:
