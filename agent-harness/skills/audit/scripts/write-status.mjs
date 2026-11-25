@@ -14,7 +14,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveProgram } from '../../setup/assets/claude/hooks/lib.mjs';
+import { resolveProgram, validateConfig } from '../../setup/assets/claude/hooks/lib.mjs';
 import { SETTINGS_FRAGMENTS, hookEntries } from '../../setup/scripts/apply-layer.mjs';
 
 const CORE_QUESTIONS = 46;
@@ -176,7 +176,9 @@ function validate(entries, text, checklist, today) {
  * question of an applied layer is about the project, and running setup again would not change it: verify judges
  * whether the layer works. S4-S7: their fixed hook command is registered in .claude/settings.json.
  */
-function layerApplied(repo, layer) {
+const OUR_CI_GATE = /^\s*(?:-\s*)?(?:run:\s*)?node \.claude\/hooks\/weakening\.mjs --base\b/m;
+
+export function layerApplied(repo, layer) {
   const has = (rel) => fs.existsSync(path.join(repo, ...rel.split('/')));
   const text = (rel) => (has(rel) ? fs.readFileSync(path.join(repo, ...rel.split('/')), 'utf8') : '');
   const json = (rel) => {
@@ -195,13 +197,20 @@ function layerApplied(repo, layer) {
   }
   switch (layer) {
     case 1: return has('AGENTS.md') && /^@AGENTS\.md\s*$/m.test(text('CLAUDE.md'));
-    case 2: return has('.claude/harness.json');
+    // Security review L4: another harness's file of the same name is not this layer.
+    case 2:
+      try {
+        return Boolean(validateConfig(json('.claude/harness.json')));
+      } catch {
+        return false;
+      }
     case 3: {
       const file = json('.claude/harness.json')?.check?.file;
       return typeof file === 'string' && !file.split('/').includes('..') ? has(file) : has('scripts/check.mjs') || has('scripts/check.py');
     }
     case 8: return has('.githooks/pre-commit') && has('.claude/hooks/pre-commit.mjs');
-    case 9: return has('.github/workflows/harness.yml') || has('.gitlab-ci.yml');
+    // The weakening gate is the job S9 writes on both platforms: any other pipeline leaves the layer missing.
+    case 9: return ['.github/workflows/harness.yml', '.gitlab-ci.yml'].some((rel) => OUR_CI_GATE.test(text(rel)));
     case 10: return has('.claude/agents/adversarial-reviewer.md') && has('.claude/commands/adversarial-review.md');
     case 11: return has('docs/harness-log.md') && /^## Quando sbagli\s*$/m.test(text('AGENTS.md'));
     default: return false;

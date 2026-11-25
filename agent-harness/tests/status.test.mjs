@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { checkStatusText, localToday, readChecklist } from '../skills/audit/scripts/write-status.mjs';
+import { checkStatusText, layerApplied, localToday, readChecklist } from '../skills/audit/scripts/write-status.mjs';
 import { SETTINGS_FRAGMENTS, mergeSettings } from '../skills/setup/scripts/apply-layer.mjs';
 import { WRITE_STATUS, git, tempDir } from './helpers.mjs';
 
@@ -107,6 +107,38 @@ test('status: a layer already applied is not missing, even with a FAIL on one of
   fs.writeFileSync(path.join(fx.repo, '.claude', 'settings.json'), JSON.stringify(mergeSettings({}, SETTINGS_FRAGMENTS[4]), null, 2));
   assert.equal(run(fx.repo).status, 0);
   assert.deepEqual(readStatus(fx).strati_mancanti, [3, 7]);
+});
+
+// Security review L4: any .gitlab-ci.yml counted S9 as applied, and any .claude/harness.json S2, another harness's
+// too, so strati_mancanti hid a missing CI gate. S9 needs the weakening job S9 writes; S2 a configuration that
+// validates. No checklist question is on S2 today: its rule is checked on layerApplied itself.
+test('status: another harness\'s CI or harness.json does not count as S9 or S2; ours does', (t) => {
+  const fx = makeDir(t);
+  const firstOf = (layer) => Object.keys(CHECKLIST).find((id) => !id.startsWith('E') && CHECKLIST[id].layer === layer);
+  fs.writeFileSync(path.join(fx.repo, 'AI-READINESS.md'), report({ overrides: { [firstOf(9)]: { stato: 'FAIL' } } }));
+  const put = (rel, content) => {
+    fs.mkdirSync(path.dirname(path.join(fx.repo, rel)), { recursive: true });
+    fs.writeFileSync(path.join(fx.repo, rel), content);
+  };
+  put('.gitlab-ci.yml', 'test:\n  script:\n    - npm test\n    # - node .claude/hooks/weakening.mjs --base FETCH_HEAD\n');
+  put('.github/workflows/harness.yml', 'name: harness\non: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run lint\n');
+  put('.claude/harness.json', JSON.stringify({ hooks: ['lint'], strict: true }));
+  assert.equal(layerApplied(fx.repo, 2), false, 'a foreign harness.json');
+  assert.equal(layerApplied(fx.repo, 9), false, 'foreign pipelines');
+  assert.equal(run(fx.repo).status, 0);
+  assert.deepEqual(readStatus(fx).strati_mancanti, [9], 'foreign CI: S9 still missing');
+
+  const assets = path.join(path.dirname(WRITE_STATUS), '..', '..', 'setup', 'assets');
+  put('.claude/harness.json', fs.readFileSync(path.join(assets, 'claude', 'harness.node-ts.json')));
+  put('.gitlab-ci.yml', fs.readFileSync(path.join(assets, 'ci', 'gitlab', 'gitlab-ci.yml')));
+  assert.equal(layerApplied(fx.repo, 2), true, 'our harness.json');
+  assert.equal(layerApplied(fx.repo, 9), true, 'our GitLab pipeline');
+  assert.equal(run(fx.repo).status, 0);
+  assert.deepEqual(readStatus(fx).strati_mancanti, [], 'ours: applied');
+  fs.rmSync(path.join(fx.repo, '.gitlab-ci.yml'));
+  assert.equal(layerApplied(fx.repo, 9), false, 'a foreign harness.yml alone');
+  put('.github/workflows/harness.yml', fs.readFileSync(path.join(assets, 'ci', 'github', 'harness.yml')));
+  assert.equal(layerApplied(fx.repo, 9), true, 'our GitHub workflow');
 });
 
 test('status: never copies names, emails or paths from the report', (t) => {
