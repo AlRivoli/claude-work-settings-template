@@ -78,6 +78,21 @@ test('verify: registered hooks that fail on every call are named, without runnin
   assert.ok(found.every((f) => !f.text.includes(repo)), 'an absolute path in a message');
 });
 
+// Security review L3: each "import {" without its "}" made the named-import scan read to the end of the file. A
+// registered hook (it passes node --check) of one named import and then "// import {" lines stalled verify for
+// minutes; ~1 MiB took 40 s. The scan is linear, and the named import is still read.
+test('verify: a hook full of unclosed "import {" lines is read fast; its named import is still read', (t) => {
+  const repo = makeRepo(t, { files: {
+    '.claude/hooks/slow.mjs': `import { notInOurLib } from './lib.mjs';\nconsole.log(notInOurLib);\n${'// import { a, b\n'.repeat(60_000)}`,
+    '.claude/settings.json': JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node .claude/hooks/slow.mjs' }] }] } }),
+  } });
+  const started = Date.now();
+  const found = brokenHooks(repo);
+  assert.ok(Date.now() - started < 15_000, `brokenHooks took ${Date.now() - started} ms`);
+  assert.equal(found.length, 1, found.map((f) => f.text).join('\n'));
+  assert.match(found[0].text, /slow\.mjs importa da \.\/lib\.mjs notInOurLib/);
+});
+
 for (const [signal, code] of [['SIGINT', 130], ['SIGHUP', 129]]) test(`verify sandbox: ${signal} removes the copy and the node_modules link, never the real node_modules`, (t) => {
   const repo = makeRepo(t, { files: { '.gitignore': 'node_modules/\n' } });
   write(repo, 'node_modules/keep/index.js', 'module.exports = 1;\n');

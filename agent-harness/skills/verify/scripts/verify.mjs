@@ -285,7 +285,10 @@ function checkSettings(root, settings, user) {
   }
 }
 
-const NAMED_LIB_IMPORT = /\bimport\s*\{([^}]*)\}\s*from\s*["']\.\/lib\.mjs["']/g;
+// The list stops at the next "{" too, which no named import holds: with "[^}]*" each "import {" without its "}"
+// scanned to the end of the file, and a hook of "// import {" lines took minutes (O(n²)). Each scan now ends before
+// the next "import {": O(n) over the file, which readText caps at 1 MiB.
+const NAMED_LIB_IMPORT = /\bimport\s*\{([^{}]*)\}\s*from\s*["']\.\/lib\.mjs["']/g;
 const EVENT_LAYER = { PreToolUse: 4, PostToolUse: 5, Stop: 6, SubagentStop: 6 };
 
 /** Why a hook script fails on every call, or null. Parsed, never run. */
