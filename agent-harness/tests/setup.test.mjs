@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { canonical, globMatch, protectionRules, validateConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
-import { LAYERS, buildSteps, denyRules, isSecretPath, mergeSettings, repoFacts, SETTINGS_FRAGMENTS } from '../skills/setup/scripts/apply-layer.mjs';
+import { canonical, globMatch, protectionRules, resolveProgram, validateConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
+import { LAYERS, buildSteps, declaredBin, denyRules, isSecretPath, mergeSettings, repoFacts, SETTINGS_FRAGMENTS, simpleScript } from '../skills/setup/scripts/apply-layer.mjs';
 import { scanDiff } from '../skills/setup/assets/claude/hooks/weakening.mjs';
 import { APPLY_LAYER, ASSETS, PLUGIN, WIN, git, tempDir, write } from './helpers.mjs';
 
@@ -432,6 +432,139 @@ test('setup: a package.json script the check runs that changed, or gained a pre 
   const plain = project(t, NODE_REPO);
   assert.equal(apply(plain, 2).status, 0);
   assert.ok(!protectionRules(validateConfig(JSON.parse(fs.readFileSync(path.join(plain, '.claude', 'harness.json'), 'utf8')))).some((r) => globMatch(r.glob, '.npmrc')));
+});
+
+// Field test B4 (decision of 2026-11-21): on Windows npm and corepack's managers are .cmd shims, so the check fell
+// back to generic steps without the repo's flags. A script of one plain command, with no pre or post script, now runs
+// from the JS file of a declared dependency's bin, without a shell. Anything a shell would read keeps the generic step.
+test('setup: a script is simple only as one plain command with no pre or post script', () => {
+  for (const text of ['vitest run', 'eslint . --max-warnings 0', '  tsc --noEmit -p tsconfig.app.json  ', 'vitest\trun', 'jest --ci --config=jest.config.js',
+    'vue-tsc -b --noEmit', 'node_modules_tool src/a,b @scope/x:y +1']) {
+    assert.ok(simpleScript({ test: text }, 'test'), JSON.stringify(text));
+  }
+  for (const text of ['vitest run && echo ok', 'vitest || true', 'a; b', 'vitest | tee out', 'vitest &', 'vitest > out.txt', 'vitest < in', 'vitest 2>&1',
+    'vitest $(echo run)', 'vitest `echo run`', 'NODE_ENV=test vitest', 'vitest --dir $HOME', 'vitest %CD%', 'vitest "run"', "vitest 'run'", 'vitest run\\ x',
+    'vitest src/**/*.ts', 'vitest ~/x', 'vitest run # comment', 'vitest {a,b}', 'vitest run\nexit 0', './node_modules/.bin/vitest', '-x', 'C:\\tools\\x.exe', '', '   ',
+    'vitest (run)', 'vitest !x', 'vitest [ab]', 'vitest ?']) {
+    assert.equal(simpleScript({ test: text }, 'test'), null, JSON.stringify(text));
+  }
+  assert.equal(simpleScript({ test: 'vitest run', pretest: 'tsc' }, 'test'), null, 'a pre script');
+  assert.equal(simpleScript({ test: 'vitest run', posttest: 'echo done' }, 'test'), null, 'a post script');
+  assert.deepEqual(simpleScript({ test: 'vitest run', pretypecheck: 'x', prelint: 'y' }, 'test'), ['vitest', 'run'], 'pre scripts of other names do not count');
+  assert.equal(simpleScript({ 'format:check': 'prettier --check .', 'preformat:check': 'x' }, 'format:check'), null);
+  assert.equal(simpleScript({}, 'test'), null);
+  assert.equal(simpleScript(undefined, 'test'), null);
+});
+
+test('setup: a bin resolves only through a declared dependency\'s "bin", to a JS file inside its folder', (t) => {
+  const root = tempDir(t);
+  const pkg = (deps) => write(root, 'package.json', JSON.stringify({ name: 'demo', dependencies: deps.dependencies, devDependencies: deps.devDependencies }));
+  const dep = (name, manifest, files = {}) => {
+    write(root, `node_modules/${name}/package.json`, JSON.stringify({ name, ...manifest }));
+    for (const [rel, content] of Object.entries(files)) write(root, `node_modules/${name}/${rel}`, content);
+  };
+  const JS = '#!/usr/bin/env node\nconsole.log(1);\n';
+  dep('vitest', { bin: { vitest: 'vitest.mjs' } }, { 'vitest.mjs': JS });
+  dep('typescript', { bin: { tsc: './bin/tsc', tsserver: './bin/tsserver' } }, { 'bin/tsc': JS, 'bin/tsserver': 'console.log(1);\n' });
+  dep('@scope/lint-cli', { bin: 'cli.js' }, { 'cli.js': 'console.log(1);\n' });
+  dep('undeclared', { bin: { undeclared: 'u.js' } }, { 'u.js': JS });
+  dep('escape', { bin: { escape: '../vitest/vitest.mjs' } });
+  dep('missing', { bin: { missing: 'gone.js' } });
+  dep('shim', { bin: { shim: 'shim.cmd', bash: 'run.sh', plain: 'plain', flagged: 'flagged' } }, { 'shim.cmd': '@echo off\n', 'run.sh': 'echo\n', plain: 'console.log(1);\n', flagged: '#!/usr/bin/env -S node --no-warnings\n' });
+  dep('twin-a', { bin: { twin: 'a.js' } }, { 'a.js': JS });
+  dep('twin-b', { bin: { twin: 'b.js' } }, { 'b.js': JS });
+  pkg({ dependencies: { vitest: '1', '@scope/lint-cli': '1' }, devDependencies: { typescript: '5', escape: '1', missing: '1', shim: '1', 'twin-a': '1', 'twin-b': '1' } });
+  const bin = (name) => declaredBin(repoFacts(root), name);
+
+  assert.equal(bin('vitest'), 'node_modules/vitest/vitest.mjs', 'object bin, .mjs');
+  assert.equal(bin('tsc'), 'node_modules/typescript/bin/tsc', 'no extension, node shebang');
+  assert.equal(bin('lint-cli'), 'node_modules/@scope/lint-cli/cli.js', 'string bin, named after the package without its scope');
+  assert.equal(bin('scope'), null);
+  assert.equal(bin('tsserver'), null, 'no extension and no shebang: not known to be JavaScript');
+  assert.equal(bin('undeclared'), null, 'installed but not declared');
+  assert.equal(bin('escape'), null, 'a bin outside its package');
+  assert.equal(bin('missing'), null, 'a missing file');
+  for (const name of ['shim', 'bash', 'plain', 'flagged']) assert.equal(bin(name), null, `${name}: not a plain JS file`);
+  assert.equal(bin('twin'), null, 'two declared packages with the same bin: not ours to choose');
+  assert.equal(bin('constructor'), null);
+
+  // Links: a package folder linked elsewhere (pnpm) is fine; a bin that leaves the package through a link is not.
+  const store = tempDir(t);
+  write(store, 'linked/package.json', JSON.stringify({ name: 'linked', bin: { linked: 'cli.js' } }));
+  write(store, 'linked/cli.js', JS);
+  write(store, 'outside/cli.js', JS);
+  fs.symlinkSync(path.join(store, 'linked'), path.join(root, 'node_modules', 'linked'), 'junction');
+  dep('leaky', { bin: { leaky: 'lib/cli.js' } });
+  fs.symlinkSync(path.join(store, 'outside'), path.join(root, 'node_modules', 'leaky', 'lib'), 'junction');
+  pkg({ devDependencies: { linked: '1', leaky: '1' } });
+  assert.equal(bin('linked'), 'node_modules/linked/cli.js', 'a linked package folder');
+  assert.equal(bin('leaky'), null, 'a bin that leaves its package through a link');
+});
+
+test('setup: on Windows a simple script runs from its bin\'s JS file without a shell, and a changed script is red without running', { skip: !WIN && 'the managers start without a shell here' }, (t) => {
+  const pkg = (scripts) => `${JSON.stringify({ name: 'demo', scripts, devDependencies: { fakebin: '1' } }, null, 2)}\n`;
+  const scripts = { test: 'fakebin run --flag', lint: 'fakebin lint && fakebin fmt' };
+  const repo = project(t, {
+    'package.json': pkg(scripts),
+    'package-lock.json': '{}',
+    '.gitignore': 'node_modules/\n',
+    'node_modules/fakebin/package.json': JSON.stringify({ name: 'fakebin', bin: { fakebin: 'cli.js' } }),
+    // Logs its arguments and its parent: the check itself when nothing (npm, a shell) stands in between.
+    'node_modules/fakebin/cli.js': "#!/usr/bin/env node\nrequire('node:fs').appendFileSync(require('node:path').join(__dirname, 'calls.log'), JSON.stringify({ args: process.argv.slice(2), ppid: process.ppid }) + '\\n');\n",
+  });
+  if (resolveProgram('npm', repo)) return t.skip('npm starts without a shell on this machine');
+  const calls = path.join(repo, 'node_modules', 'fakebin', 'calls.log');
+  const check = () => {
+    fs.rmSync(calls, { force: true });
+    const r = spawnSync(process.execPath, [path.join(repo, 'scripts', 'check.mjs')], { cwd: repo, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
+    return { ...r, ran: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [] };
+  };
+  const s2 = apply(repo, 2);
+  assert.equal(s2.status, 0, s2.stderr);
+  assert.equal(commit(repo, 2).status, 0);
+  const rules = protectionRules(validateConfig(JSON.parse(fs.readFileSync(path.join(repo, '.claude', 'harness.json'), 'utf8'))));
+  assert.ok(!rules.some((r) => globMatch(r.glob, '.npmrc')), 'no manager runs: .npmrc is not protected');
+  const s3 = apply(repo, 3);
+  assert.equal(s3.status, 0, s3.stderr);
+  assert.match(s3.stdout, /\(test\) girano dal file JS[^\n]*npm_\*[^\n]*node_modules\/\.bin/, s3.stdout);
+  assert.match(s3.stdout, /\(lint\) restano fuori/, s3.stdout);
+  assert.equal(commit(repo, 3).status, 0);
+  assert.ok(fs.readFileSync(path.join(repo, 'scripts', 'check.mjs'), 'utf8').includes(JSON.stringify({ name: 'test', argv: ['node', 'node_modules/fakebin/cli.js', 'run', '--flag'], script: 'test',
+    scripts: { pretest: null, test: 'fakebin run --flag', posttest: null } })));
+
+  const green = check();
+  assert.equal(green.status, 0, green.stdout);
+  assert.deepEqual(green.ran, [{ args: ['run', '--flag'], ppid: green.pid }], 'run once, as a direct child of the check');
+
+  // The agent's edits, uncommitted as the Stop sees them, then committed as CI sees them.
+  for (const [weakened, named] of [[{ ...scripts, test: 'fakebin run' }, '"test"'], [{ ...scripts, pretest: 'exit 0' }, '"pretest"']]) {
+    write(repo, 'package.json', pkg(weakened));
+    for (const committed of [false, true]) {
+      if (committed) assert.equal(git(repo, 'commit', '-q', '-am', 'weaken').status, 0);
+      const red = check();
+      assert.equal(red.status, 1, red.stdout);
+      assert.match(red.stdout, new RegExp(`^::check:: test ROSSO \\([^\\n]*${named}[^\\n]*setup 3`, 'm'), red.stdout);
+      assert.deepEqual(red.ran, [], 'the changed script ran');
+    }
+    write(repo, 'package.json', pkg(scripts));
+    assert.equal(git(repo, 'commit', '-q', '-am', 'restore').status, 0);
+  }
+
+  // The way back: S3 builds the step again from the committed text. A script that is no longer simple stops S3.
+  write(repo, 'package.json', pkg({ ...scripts, test: 'fakebin run --reporter=dot' }));
+  git(repo, 'commit', '-q', '-am', 'reporter');
+  const again = apply(repo, 3);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(commit(repo, 3).status, 0);
+  const rerun = check();
+  assert.equal(rerun.status, 0, rerun.stdout);
+  assert.deepEqual(rerun.ran.map((c) => c.args), [['run', '--reporter=dot']]);
+  write(repo, 'package.json', pkg({ ...scripts, test: 'fakebin run || exit 0' }));
+  git(repo, 'commit', '-q', '-am', 'shell');
+  const refused = apply(repo, 3);
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr + refused.stdout, /non è più un solo comando semplice/);
+  assert.equal(check().status, 1, 'the check stays red until a person deals with it');
 });
 
 // Field test B3: harness.json, written by JSON.stringify, and the reviewer's command, with double quotes, made

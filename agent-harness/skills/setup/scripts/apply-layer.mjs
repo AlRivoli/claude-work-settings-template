@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  HOOK_TIMEOUT_S, KEY_NAMES, OWN_SCRIPTS, PACKAGE_MANAGERS, STATUS_FILE, canonical, expandBraces, globMatch, isEnvSecret, isKeyFile, protectionRules, resolveProgram, sanitize,
+  HOOK_TIMEOUT_S, KEY_NAMES, OWN_SCRIPTS, PACKAGE_MANAGERS, STATUS_FILE, canonical, expandBraces, globMatch, isEnvSecret, isInside, isKeyFile, protectionRules, resolveProgram, sanitize,
   scriptsAround, validateConfig,
 } from '../assets/claude/hooks/lib.mjs';
 
@@ -179,7 +179,7 @@ export function buildConfig(facts, profiles, ci) {
     stop: parts[0].stop,
     output: parts[0].output,
   };
-  if (profiles.includes('node-ts') && Object.keys(ownScriptSteps(facts, [], true)).length > 0) config.protected.push(MANAGER_CONFIG_RULE);
+  if (profiles.includes('node-ts') && Object.values(ownScriptSteps(facts, [], true)).some(isManagerRun)) config.protected.push(MANAGER_CONFIG_RULE);
   validateConfig(config);
   return config;
 }
@@ -189,14 +189,84 @@ export function buildConfig(facts, profiles, ci) {
 const REWRITES_OR_WAITS = /--(?:fix|write|watch|update)|(?:^|\s)-[wu](?=\s|$)|\b(?:run|yarn|pnpm|bun)\s+\S*fix\b|no test specified/;
 const LOCK_MANAGER = { 'pnpm-lock.yaml': 'pnpm', 'yarn.lock': 'yarn', 'bun.lock': 'bun', 'bun.lockb': 'bun', 'package-lock.json': 'npm' };
 
+// What a script may hold to run without a shell: tokens of letters, digits and _ . / : = @ + , - only, so no
+// operator, redirection, variable ($VAR, %VAR%), quote, escape, glob or ~ that a shell would read and nothing here does.
+const SIMPLE_TOKEN = /^[\w./:=@+,-]+$/;
+const BIN_NAME = /^[A-Za-z0-9][\w.+-]{0,63}$/;
+
+/**
+ * The tokens of package.json script `name` when it is one plain command, or null. Its first token is a bin name (so
+ * never `FOO=1`, a path or an option), and no pre or post script is around it: npm would run them, a step without the
+ * manager does not. Anything else is null and the check keeps its generic step.
+ */
+export function simpleScript(scripts, name) {
+  const text = scripts?.[name];
+  if (typeof text !== 'string' || Object.hasOwn(scripts, `pre${name}`) || Object.hasOwn(scripts, `post${name}`)) return null;
+  const tokens = text.trim().split(/[ \t]+/);
+  return tokens.length <= 50 && BIN_NAME.test(tokens[0]) && tokens.every((t) => t.length <= 500 && SIMPLE_TOKEN.test(t)) ? tokens : null;
+}
+
+// A dependency name as a folder of node_modules: scoped or not, never "." or "..".
+const PACKAGE_NAME = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i;
+// The shebangs npm's Windows shim runs with plain node; one with options (env -S node --flag) would lose them.
+const NODE_SHEBANG = /^#!\s*(?:\/usr\/bin\/env\s+|\/\S*\/)?node\s*$/;
+
+/**
+ * The repo-relative path ("node_modules/<pkg>/…") of the JS file that bin `bin` runs, read from the "bin" field of the
+ * one dependency declared in package.json (dependencies, devDependencies) that has it. Null when none or more than
+ * one has it, when the file leaves the package's folder (as written, or once links are resolved, so pnpm's linked
+ * folders are fine), is not a regular file, or is not JavaScript: .js, .cjs or .mjs, or no extension with a node
+ * shebang. Never node_modules/.bin (.cmd shims on Windows), PATH or the current folder.
+ * O(declared dependencies) manifest reads.
+ */
+export function declaredBin(facts, bin) {
+  const owners = Object.keys({ ...facts.pkg?.dependencies, ...facts.pkg?.devDependencies }).filter((dep) => PACKAGE_NAME.test(dep)).flatMap((dep) => {
+    const dir = path.join(facts.root, 'node_modules', ...dep.split('/'));
+    const field = readJson(path.join(dir, 'package.json'))?.bin;
+    // A string "bin" is named after the package, without its scope.
+    if (typeof field === 'string') return dep.split('/').pop() === bin ? [{ dir, rel: field }] : [];
+    return isPlainObject(field) && Object.hasOwn(field, bin) ? [{ dir, rel: field[bin] }] : [];
+  });
+  if (owners.length !== 1 || typeof owners[0].rel !== 'string' || owners[0].rel.includes('\0')) return null;
+  const { dir, rel } = owners[0];
+  const file = path.resolve(dir, rel);
+  const ext = path.extname(file).toLowerCase();
+  if (!isInside(dir, file) || !['', '.js', '.cjs', '.mjs'].includes(ext)) return null;
+  let first;
+  try {
+    const real = fs.realpathSync.native(file);
+    if (!isInside(fs.realpathSync.native(dir), real) || !fs.statSync(real).isFile()) return null;
+    const head = Buffer.alloc(256);
+    const fd = fs.openSync(real, 'r');
+    try {
+      first = head.subarray(0, fs.readSync(fd, head, 0, head.length, 0)).toString('utf8').split('\n')[0];
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+  if (first.startsWith('#!') ? !NODE_SHEBANG.test(first) : ext === '') return null;
+  return path.relative(facts.root, file).split(path.sep).join('/');
+}
+
+/** The step that runs a simple script from its tool's JS file, with the script recorded as `<manager> run` records it; or null. */
+function nodeEntryStep(facts, name, script) {
+  const scripts = facts.pkg?.scripts;
+  const tokens = simpleScript(scripts, script);
+  const file = tokens && declaredBin(facts, tokens[0]);
+  return file ? { name, argv: ['node', file, ...tokens.slice(1)], script, scripts: scriptsAround(scripts, script), text: scripts[script] } : null;
+}
+
 /**
  * The steps that run the repo's own scripts (OWN_SCRIPTS) through its package manager ("packageManager", else the
- * lockfile): they carry its flags (--max-warnings, a framework's typecheck). None when the manager does not start
- * without a shell here (on Windows npm and corepack's shims are .cmd files), or when harness.json does not protect
- * the manager's configuration (`managerConfigProtected`).
+ * lockfile): they carry its flags (--max-warnings, a framework's typecheck). When the manager does not start without
+ * a shell here (on Windows npm and corepack's shims are .cmd files), only the simple scripts run, from their tool's JS
+ * file (nodeEntryStep). None when harness.json does not protect the manager's configuration (`managerConfigProtected`).
  * SECURITY: `<manager> run` hands the script to a shell. The script is the repo's code, which the check already runs
  * (tests, configs); the program started is still one name, the manager, resolved like any other step. package.json
  * is not protected: each step records the script text with its pre and post scripts, and the check compares them.
+ * A JS-file step starts node with `shell: false` on a file inside the declared package, and records the same way.
  */
 function ownScriptSteps(facts, notes, managerConfigProtected) {
   const scripts = facts.pkg?.scripts && typeof facts.pkg.scripts === 'object' ? facts.pkg.scripts : {};
@@ -208,8 +278,13 @@ function ownScriptSteps(facts, notes, managerConfigProtected) {
   if (found.length === 0) return {};
   const left = `gli script del repo (${found.map(([, s]) => s).join(', ')}) restano fuori`;
   if (!resolveProgram(manager, facts.root)) {
-    notes.push(`${left}: ${manager} non si avvia senza shell qui (su Windows npm e corepack sono file .cmd), quindi il check usa i passi generici, che non hanno le opzioni di quegli script`);
-    return {};
+    // No manager, so no shell and no .npmrc: the protection of the manager's configuration is not needed here.
+    const steps = Object.fromEntries(found.map(([name, script]) => [name, nodeEntryStep(facts, name, script)]).filter(([, step]) => step));
+    const out = found.filter(([name]) => !steps[name]).map(([, s]) => s);
+    const run = Object.values(steps).map((s) => s.script);
+    if (out.length > 0) notes.push(`gli script del repo (${out.join(', ')}) restano fuori: ${manager} non si avvia senza shell qui (su Windows npm e corepack sono file .cmd) e quegli script non sono un solo comando semplice di una dipendenza dichiarata, quindi il check usa i passi generici, che non hanno le loro opzioni`);
+    if (run.length > 0) notes.push(`gli script del repo (${run.join(', ')}) girano dal file JS del loro strumento, senza ${manager} e senza shell: niente variabili npm_* né node_modules/.bin nel PATH, quindi uno script che ne dipende, o uno strumento che lancia altri comandi, può comportarsi diversamente che con ${manager} run`);
+    return steps;
   }
   if (!managerConfigProtected) {
     notes.push(`${left}: .claude/harness.json non protegge ${MANAGER_CONFIG_FILES.join(', ')}, che decidono come ${manager} li lancia. Il check usa i passi generici; per gli script del repo una persona aggiunge a "protected" la regola sul glob ${MANAGER_CONFIG_RULE.glob}, poi cancella il check e rilancia lo strato 3`);
@@ -229,7 +304,10 @@ export function buildSteps(facts, profiles, managerConfigProtected = false) {
   const notes = [];
   if (profiles.includes('node-ts')) {
     const own = ownScriptSteps(facts, notes, managerConfigProtected);
-    const step = (name) => ({ name, argv: own[name].argv, scripts: own[name].scripts });
+    const step = (name) => {
+      const { text: _, ...fields } = own[name];
+      return fields;
+    };
     if (facts.nodeDep('@biomejs/biome')) steps.push({ name: 'biome', argv: ['biome', 'ci', '.'] });
     if (own.format) steps.push(step('format'));
     else if (facts.nodeDep('prettier') && !/\bprettier\b/.test(own.lint?.text ?? '')) steps.push({ name: 'format', argv: ['prettier', '--check', '.'] });
@@ -288,7 +366,8 @@ const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArr
 export function checkSteps(rel, text) {
   const shapes = {
     'scripts/check.mjs': [/\/\* @steps \*\/ (\[\]|\[[\s\S]*?\n\]);/, '/* @steps */ [];', (s) => isPlainObject(s)
-      && Object.keys(s).every((k) => k === 'name' || k === 'argv' || k === 'scripts') && typeof s.name === 'string' && Array.isArray(s.argv) && s.argv.every((a) => typeof a === 'string')
+      && Object.keys(s).every((k) => ['name', 'argv', 'script', 'scripts'].includes(k)) && typeof s.name === 'string' && Array.isArray(s.argv) && s.argv.every((a) => typeof a === 'string')
+      && (s.script === undefined || typeof s.script === 'string')
       && (s.scripts === undefined || (isPlainObject(s.scripts) && Object.values(s.scripts).every((v) => v === null || typeof v === 'string')))],
     'scripts/check.py': [/^STEPS = (\[(?:  # @steps\n[\s\S]*?^\]|\]  # @steps))$/m, 'STEPS = []  # @steps', (s) => Array.isArray(s) && s.length === 2
       && typeof s[0] === 'string' && Array.isArray(s[1]) && s[1].every((a) => typeof a === 'string')],
@@ -592,7 +671,15 @@ function plan(layer, ctx) {
           return text;
         }
         return checkFile(config, generated.steps.map((step) => {
-          if (Array.isArray(step) || !isManagerRun(step)) return step;
+          if (Array.isArray(step)) return step;
+          if (typeof step.script === 'string') {
+            // A JS-file step's argv comes from the script text: built again from package.json, never only re-recorded.
+            const rebuilt = nodeEntryStep(ctx.facts, step.name, step.script);
+            if (!rebuilt) throw new Refusal(`Lo script ${q(step.script)} del passo ${q(step.name)} del check non è più un solo comando semplice di una dipendenza dichiarata: una persona cancella ${config.check.file} e rilancia lo strato 3, che torna al passo generico.`);
+            const { text: _, ...fields } = rebuilt;
+            return fields;
+          }
+          if (!isManagerRun(step)) return step;
           const scripts = scriptsAround(ctx.facts.pkg?.scripts, step.argv[2]);
           if (!scripts) throw new Refusal(`package.json non ha un oggetto "scripts": il passo ${JSON.stringify(step.name)} del check non si può registrare.`);
           return { ...step, scripts };

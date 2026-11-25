@@ -11,7 +11,9 @@
 // network included, is not limited here. No shell, except inside a `<manager> run <script>` step: the package
 // manager hands the repo's script to a shell, and a manager started through corepack may download itself first.
 // package.json is not protected, so such a step records the script text, with the pre and post scripts around it,
-// and is red without running when package.json differs.
+// and is red without running when package.json differs. Where the manager needs a shell (on Windows its shims are
+// .cmd files), a script made of one plain command runs as `node node_modules/<pkg>/<bin file> <args>`, without a
+// shell, and records its script ("script") the same way.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -46,18 +48,20 @@ function shadowed([python, , module]) {
 }
 
 /**
- * Why a `<manager> run <script>` step must not run, or null: package.json is unreadable, or the script or a pre or
- * post script around it is not the text setup recorded in the step (a step without a record has none).
+ * Why a step that runs a package.json script (`<manager> run <script>`, or one with "script") must not run, or null:
+ * package.json is unreadable, or the script or a pre or post script around it is not the text setup recorded in the
+ * step (a step without a record has none).
  */
 function scriptChanged(step) {
-  if (!PACKAGE_MANAGERS.includes(step.argv[0]) || step.argv[1] !== 'run') return null;
+  const name = typeof step.script === 'string' ? step.script : PACKAGE_MANAGERS.includes(step.argv[0]) && step.argv[1] === 'run' ? String(step.argv[2]) : null;
+  if (name === null) return null;
   let pkg;
   try {
     pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8').replace(/^﻿/, ''));
   } catch {
     return 'package.json non si legge';
   }
-  const now = scriptsAround(pkg?.scripts, String(step.argv[2]));
+  const now = scriptsAround(pkg?.scripts, name);
   if (!now) return 'package.json non ha un oggetto "scripts"';
   const recorded = step.scripts !== null && typeof step.scripts === 'object' ? step.scripts : {};
   const changed = Object.keys(now).filter((key) => now[key] !== (Object.hasOwn(recorded, key) ? recorded[key] : null));
