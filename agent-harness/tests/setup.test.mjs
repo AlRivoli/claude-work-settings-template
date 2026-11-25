@@ -501,6 +501,30 @@ test('setup: a bin resolves only through a declared dependency\'s "bin", to a JS
   assert.equal(bin('leaky'), null, 'a bin that leaves its package through a link');
 });
 
+// Security review L1 holds on the JS-file path too: a simple script that rewrites files or waits is never a step.
+test('setup: without a manager, a simple script becomes a JS-file step; one that rewrites or waits does not', (t) => {
+  const repo = (test) => {
+    const root = tempDir(t);
+    write(root, 'package.json', JSON.stringify({ name: 'demo', scripts: { test }, devDependencies: { vitest: '3' } }));
+    write(root, 'package-lock.json', '{}');
+    write(root, 'node_modules/vitest/package.json', JSON.stringify({ name: 'vitest', bin: { vitest: 'vitest.mjs' } }));
+    write(root, 'node_modules/vitest/vitest.mjs', '#!/usr/bin/env node\n');
+    return root;
+  };
+  const savedPath = process.env.PATH;
+  process.env.PATH = ''; // npm does not start here, on any platform
+  try {
+    const own = buildSteps(repoFacts(repo('vitest run')), ['node-ts'], false);
+    assert.deepEqual(own.steps.find((s) => s.name === 'test'), { name: 'test', argv: ['node', 'node_modules/vitest/vitest.mjs', 'run'], script: 'test',
+      scripts: { pretest: null, test: 'vitest run', posttest: null } }, 'no manager, so the .npmrc protection is not needed');
+    for (const text of ['vitest run -w', 'vitest --watch', 'vitest run -u', 'vitest --update']) {
+      assert.deepEqual(buildSteps(repoFacts(repo(text)), ['node-ts'], true).steps.find((s) => s.name === 'test').argv, ['vitest', 'run'], text);
+    }
+  } finally {
+    process.env.PATH = savedPath;
+  }
+});
+
 test('setup: on Windows a simple script runs from its bin\'s JS file without a shell, and a changed script is red without running', { skip: !WIN && 'the managers start without a shell here' }, (t) => {
   const pkg = (scripts) => `${JSON.stringify({ name: 'demo', scripts, devDependencies: { fakebin: '1' } }, null, 2)}\n`;
   const scripts = { test: 'fakebin run --flag', lint: 'fakebin lint && fakebin fmt' };
@@ -564,6 +588,7 @@ test('setup: on Windows a simple script runs from its bin\'s JS file without a s
   const refused = apply(repo, 3);
   assert.equal(refused.status, 1, refused.stdout);
   assert.match(refused.stderr + refused.stdout, /non è più un solo comando semplice/);
+  assert.equal(git(repo, 'status', '--porcelain').stdout, '', 'the refused layer wrote nothing');
   assert.equal(check().status, 1, 'the check stays red until a person deals with it');
 });
 
