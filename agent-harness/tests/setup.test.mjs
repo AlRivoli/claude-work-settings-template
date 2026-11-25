@@ -459,6 +459,18 @@ test('setup: a package.json script the check runs that changed, or gained a pre 
   const preCheck = fs.readFileSync(path.join(withPre, 'scripts', 'check.mjs'), 'utf8');
   assert.match(preCheck, /"run",\s*"lint"/);
   assert.doesNotMatch(preCheck, /"run",\s*"test"/);
+  // A harmless pre script keeps the step, and is recorded with it.
+  const harmlessPre = project(t, { 'package.json': pkg({ ...scripts, pretest: 'npm run build' }), 'package-lock.json': '{}', 'tsconfig.json': '{}', '.gitignore': 'node_modules/\n',
+    'node_modules/npm/package.json': JSON.stringify({ name: 'npm', bin: { npm: 'bin/npm-cli.js' } }), 'node_modules/npm/bin/npm-cli.js': '' });
+  for (const n of [2, 3]) {
+    const r = apply(harmlessPre, n);
+    assert.equal(r.status, 0, `S${n}: ${r.stderr}`);
+    assert.equal(commit(harmlessPre, n).status, 0);
+  }
+  const harmlessCheck = fs.readFileSync(path.join(harmlessPre, 'scripts', 'check.mjs'), 'utf8');
+  assert.match(harmlessCheck, /"run",\s*"test"/);
+  assert.match(harmlessCheck, /"pretest":\s*"npm run build"/);
+  assert.match(apply(harmlessPre, 3).stdout, /nessuna modifica/, 'recording again keeps it');
 
   // Without the protection in harness.json (a repo set up before), S3 does not write `<manager> run` steps.
   const old = project(t, { 'package.json': pkg(scripts), 'package-lock.json': '{}', 'tsconfig.json': '{}', '.gitignore': 'node_modules/\n',
