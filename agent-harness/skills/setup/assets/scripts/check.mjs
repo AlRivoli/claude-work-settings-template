@@ -58,7 +58,7 @@ function scriptChanged(step) {
   if (name === null) return null;
   let pkg;
   try {
-    pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8').replace(/^﻿/, ''));
+    pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8').replace(/^\uFEFF/, ''));
   } catch {
     return 'package.json non si legge';
   }

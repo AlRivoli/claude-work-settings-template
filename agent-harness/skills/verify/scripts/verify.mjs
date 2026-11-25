@@ -465,7 +465,7 @@ const MAX_OWNED_BYTES = 64 * 1024 * 1024;
  * size; so is the generated check file, apart from its steps. A link or a folder in place of one is a FAIL.
  */
 function checkOwnedCopies(root, config) {
-  const normal = (text) => text.replace(/^﻿/, '').replace(/\r\n/g, '\n');
+  const normal = (text) => text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
   const digest = (text) => crypto.createHash('sha256').update(normal(text)).digest('hex');
   const owned = [...OWNED_FILES];
   if (config && ['scripts/check.mjs', 'scripts/check.py'].includes(config.check.file)) owned.push([config.check.file, config.check.file, [3]]);

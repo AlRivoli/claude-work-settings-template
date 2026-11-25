@@ -744,6 +744,19 @@ test('setup: harness files ignored by info/exclude are still staged, executable 
   for (const rel of ['.claude/harness.json', '.claude/hooks/lib.mjs', '.claude/hooks/pre-commit.mjs']) assert.ok(tracked.includes(rel), rel);
   assert.match(git(repo, 'ls-files', '-s', '.githooks/pre-commit').stdout, /^100755 /, 'pre-commit must be executable');
 
+  // Field test B11: a tracked file the layer changes (.claude/settings.json from S5 on) under an excluded folder made a
+  // plain `git add` exit 1, so the layer lost its report. Field test B12: check-ignore reported the folder rule of
+  // info/exclude, not the .gitignore line, so S6 appended the local-settings line again on every run.
+  for (const n of [4, 5, 6, 7, 6]) {
+    const r = apply(repo, n);
+    assert.equal(r.status, 0, `S${n}: ${r.stderr}`);
+    assert.doesNotMatch(r.stderr, /git add non è riuscito/);
+    commit(repo, n);
+  }
+  assert.equal(git(repo, 'status', '--porcelain').stdout, '', 'every layer staged what it changed');
+  const ignoreLines = fs.readFileSync(path.join(repo, '.gitignore'), 'utf8').split(/\r?\n/);
+  assert.equal(ignoreLines.filter((l) => l === '.claude/settings.local.json').length, 1, 'S6 adds the line once');
+
   // What the old script left behind: written, ignored, never staged. The re-run must not call it "invariato".
   const leftover = project(t, NODE_REPO);
   fs.appendFileSync(path.join(leftover, '.git', 'info', 'exclude'), '.claude/\n');
@@ -1294,6 +1307,15 @@ test('structure: the check templates do not promise what the repo\'s code can br
     const header = fs.readFileSync(path.join(ASSETS, 'scripts', file), 'utf8').split(/^import /m)[0];
     assert.doesNotMatch(header, /no network/i, file);
     assert.match(header, /network included, is not limited here/, file);
+  }
+});
+
+// Field test B10: a literal U+FEFF in a regex of the check template made ESLint's no-irregular-whitespace fail on the
+// target repo's scripts/check.mjs, so the check, the Stop and the CI went red. Code files use escapes instead.
+test('structure: no code file of the plugin holds whitespace ESLint calls irregular', () => {
+  const irregular = /[\u000B\u000C\u0085\u00A0\u1680\u180E\u2000-\u200B\u2028\u2029\u202F\u205F\u3000\uFEFF]/;
+  for (const file of pluginFiles().filter((f) => /\.(mjs|js|cjs|py)$/.test(f))) {
+    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), irregular, path.relative(PLUGIN, file));
   }
 });
 

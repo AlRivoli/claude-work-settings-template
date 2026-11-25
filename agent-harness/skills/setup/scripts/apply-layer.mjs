@@ -116,7 +116,7 @@ export function mergeSettings(settings, fragment, drop = []) {
 
 function readJson(file) {
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   } catch {
     return null;
   }
@@ -489,7 +489,9 @@ const appendLines = (rel, linesFor) => edit(rel, (text) => {
   const eol = text?.includes('\r\n') ? '\r\n' : '\n';
   return `${text ? `${text}${text.endsWith('\n') ? '' : eol}` : ''}${lines.join(eol)}${eol}`;
 }, true);
-const gitignoreLine = (line) => appendLines('.gitignore', () => [line]);
+// Not again when the root .gitignore already has the line: with the folder in info/exclude, check-ignore reports the
+// folder rule and not this line, so projectIgnores alone would append it on every run.
+const gitignoreLine = (line) => appendLines('.gitignore', (text) => (text.split(/\r?\n/).some((l) => [line, `/${line}`].includes(l.trim())) ? [] : [line]));
 
 const PRETTIER_CONFIG = /^(?:\.prettierrc(?:\..+)?|prettier\.config\.[cm]?[jt]s)$/;
 const PRETTIER_HEADER = '# agent-harness: files it writes in its own format, compared with the plugin\'s by verify';
@@ -531,7 +533,7 @@ function settingsEdit(layer, drop = []) {
     if (text !== null) {
       current = (() => {
         try {
-          return JSON.parse(text.replace(/^﻿/, ''));
+          return JSON.parse(text.replace(/^\uFEFF/, ''));
         } catch {
           throw new Refusal('.claude/settings.json non è JSON valido: correggilo prima.');
         }
@@ -574,7 +576,7 @@ export function hookEntries(settings) {
   return out;
 }
 
-const textOf = (file) => fs.readFileSync(file, 'utf8').replace(/^﻿/, '').replace(/\r\n/g, '\n');
+const textOf = (file) => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 
 /**
  * The migration message when another harness lives in .claude, or null. Another harness is a harness.json that is
@@ -625,7 +627,7 @@ export function staleInstructions(root, text) {
   const out = [];
   let comment = false;
   let learn = false;
-  text.replace(/^﻿/, '').split(/\r?\n/).forEach((raw, i) => {
+  text.replace(/^\uFEFF/, '').split(/\r?\n/).forEach((raw, i) => {
     let line = '';
     for (let rest = raw; rest;) {
       const at = rest.indexOf(comment ? '-->' : '<!--');
@@ -905,7 +907,10 @@ export function applyLayer(layer, { repo, profile, ci, dryRun = false, replaceEn
   const forcedIgnored = forced.filter((c) => ignored.has(c.rel)).map((c) => c.rel);
   if (forcedIgnored.length > 0) ctx.notes.push(`ignorati da git ma file dell'harness, da tracciare: ${forcedIgnored.join(', ')}. Li metto in stage con git add -f; dopo il commit git li segue comunque`);
   if (!dryRun) {
-    for (const [flags, list] of [[['-f'], forced], [[], changed.filter((c) => !forced.includes(c))]]) {
+    // A tracked file under an ignored folder (.claude/ in info/exclude) makes a plain `git add` exit 1: `-u` stages
+    // tracked changes whatever ignores them, and never adds an untracked file.
+    const rest = changed.filter((c) => !forced.includes(c));
+    for (const [flags, list] of [[['-f'], forced], [['-u'], rest.filter((c) => tracked.has(c.rel))], [[], rest.filter((c) => !tracked.has(c.rel))]]) {
       if (list.length === 0) continue;
       const add = git(repo, ['--literal-pathspecs', 'add', ...flags, '--', ...list.map((c) => c.rel)]);
       if (add.status !== 0) throw new Refusal('git add non è riuscito.');

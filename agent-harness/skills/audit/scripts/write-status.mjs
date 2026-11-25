@@ -99,7 +99,7 @@ function readReport(repo, reportArg) {
   if (!stat.isFile()) throw new Refusal(`Il report "${reportArg}" non è un file.`);
   // A hard link cannot be told apart from the file it shares content with, and that file may live outside the repo.
   if (stat.nlink > 1) throw new Refusal(`Il report "${reportArg}" ha più di un nome sul disco (hard link): non lo leggo. Copialo in un file suo.`);
-  return fs.readFileSync(real, 'utf8').replace(/^﻿/, '');
+  return fs.readFileSync(real, 'utf8').replace(/^\uFEFF/, '');
 }
 
 /** Splits the report into entries: { id, fields } for every "- [x] 12. ..." block. */
@@ -183,7 +183,7 @@ export function layerApplied(repo, layer) {
   const text = (rel) => (has(rel) ? fs.readFileSync(path.join(repo, ...rel.split('/')), 'utf8') : '');
   const json = (rel) => {
     try {
-      return JSON.parse(text(rel).replace(/^﻿/, ''));
+      return JSON.parse(text(rel).replace(/^\uFEFF/, ''));
     } catch {
       return null;
     }
