@@ -679,6 +679,12 @@ function plan(layer, ctx) {
         }
         return checkFile(config, generated.steps.map((step) => {
           if (Array.isArray(step)) return step;
+          // The L1 filter holds when a script is recorded again, as when it first became a step: the Stop runs the check.
+          const script = typeof step.script === 'string' ? step.script : isManagerRun(step) ? step.argv[2] : null;
+          const now = script === null ? undefined : ctx.facts.pkg?.scripts?.[script];
+          if (typeof now === 'string' && REWRITES_OR_WAITS.test(now)) {
+            throw new Refusal(`Lo script ${q(script)} del passo ${q(step.name)} del check ora riscrive file o attende modifiche (--fix, --write, --watch, -u, …): non diventa un passo del check. Una persona cambia lo script, oppure cancella ${config.check.file} e rilancia lo strato 3.`);
+          }
           if (typeof step.script === 'string') {
             // A JS-file step's argv comes from the script text: built again from package.json, never only re-recorded.
             const rebuilt = nodeEntryStep(ctx.facts, step.name, step.script);

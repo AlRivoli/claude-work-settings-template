@@ -420,6 +420,14 @@ test('setup: a package.json script the check runs that changed, or gained a pre 
   assert.equal(check().status, 0);
   assert.match(apply(repo, 3).stdout, /nessuna modifica/);
 
+  // Security review L-B4-2: recording again keeps the L1 filter. A script that now rewrites files stops S3.
+  write(repo, 'package.json', pkg({ ...scripts, test: 'vitest run -u' }));
+  git(repo, 'commit', '-q', '-am', 'update snapshots');
+  const rewrites = apply(repo, 3);
+  assert.equal(rewrites.status, 1, rewrites.stdout);
+  assert.match(rewrites.stderr + rewrites.stdout, /"test"[^\n]*ora riscrive file o attende modifiche/);
+  assert.equal(git(repo, 'status', '--porcelain').stdout, '', 'the refused layer wrote nothing');
+
   // Without the protection in harness.json (a repo set up before), S3 does not write `<manager> run` steps.
   const old = project(t, { 'package.json': pkg(scripts), 'package-lock.json': '{}', 'tsconfig.json': '{}', '.gitignore': 'node_modules/\n',
     '.claude/harness.json': JSON.stringify(validateConfig(JSON.parse(fs.readFileSync(path.join(ASSETS, 'claude', 'harness.node-ts.json'), 'utf8')))),
@@ -595,6 +603,13 @@ test('setup: on Windows a simple script runs from its bin\'s JS file without a s
   const rerun = check();
   assert.equal(rerun.status, 0, rerun.stdout);
   assert.deepEqual(rerun.ran.map((c) => c.args), [['run', '--reporter=dot']]);
+  // Security review L-B4-2: recording again keeps the L1 filter on this path too.
+  write(repo, 'package.json', pkg({ ...scripts, test: 'fakebin run --watch' }));
+  git(repo, 'commit', '-q', '-am', 'watch');
+  const waits = apply(repo, 3);
+  assert.equal(waits.status, 1, waits.stdout);
+  assert.match(waits.stderr + waits.stdout, /"test"[^\n]*ora riscrive file o attende modifiche/);
+  assert.equal(git(repo, 'status', '--porcelain').stdout, '', 'the refused layer wrote nothing');
   write(repo, 'package.json', pkg({ ...scripts, test: 'fakebin run || exit 0' }));
   git(repo, 'commit', '-q', '-am', 'shell');
   const refused = apply(repo, 3);
