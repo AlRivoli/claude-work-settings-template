@@ -188,6 +188,9 @@ export function buildConfig(facts, profiles, ci) {
 // A script that writes files (--fix, --write, -u, --update, another script named *fix), waits for changes (--watch,
 // -w), or is npm init's placeholder.
 const REWRITES_OR_WAITS = /--(?:fix|write|watch|update)|(?:^|\s)-[wu](?=\s|$)|\b(?:run|yarn|pnpm|bun)\s+\S*fix\b|no test specified/;
+// The first of a script and the pre and post scripts around it that rewrites files or waits, or undefined.
+const rewritingScript = (scripts, name) =>
+  Object.entries(scriptsAround(scripts, name) ?? {}).find(([, text]) => typeof text === 'string' && REWRITES_OR_WAITS.test(text))?.[0];
 const LOCK_MANAGER = { 'pnpm-lock.yaml': 'pnpm', 'yarn.lock': 'yarn', 'bun.lock': 'bun', 'bun.lockb': 'bun', 'package-lock.json': 'npm' };
 
 // What a script may hold to run without a shell: tokens of letters, digits and _ . / : = @ + , - only, so no
@@ -280,7 +283,8 @@ function ownScriptSteps(facts, notes, managerConfigProtected) {
   const manager = String(facts.pkg?.packageManager ?? '').match(/^(npm|pnpm|yarn|bun)@/)?.[1] ?? LOCK_MANAGER[Object.keys(LOCK_MANAGER).find(facts.has)] ?? 'npm';
   const found = Object.entries(OWN_SCRIPTS)
     // npm init's placeholder ("no test specified") always fails: it would keep the Stop red.
-    .map(([name, candidates]) => [name, candidates.find((s) => typeof scripts[s] === 'string' && !REWRITES_OR_WAITS.test(scripts[s]))])
+    // The manager runs the pre and post scripts too: none of them may rewrite files or wait.
+    .map(([name, candidates]) => [name, candidates.find((s) => typeof scripts[s] === 'string' && !rewritingScript(scripts, s))])
     .filter(([, script]) => script);
   if (found.length === 0) return {};
   const left = `gli script del repo (${found.map(([, s]) => s).join(', ')}) restano fuori`;
@@ -677,13 +681,21 @@ function plan(layer, ctx) {
           ctx.notes.push(`${generated.problem}: non lo rigenero, lo rivede una persona`);
           return text;
         }
+        // Recording again needs the same protection as generating: a repo script's tool can start the manager, which
+        // reads .npmrc (node-options, script-shell). A harness.json from an older version, or one a person changed,
+        // may lack the rule; the launcher list alone cannot stand in for it.
+        const runsRepoScript = (step) => !Array.isArray(step) && (typeof step.script === 'string' || isManagerRun(step));
+        if (generated.steps.some(runsRepoScript) && !protectsManagerConfig(config)) {
+          throw new Refusal(`Il check lancia script del repo, ma .claude/harness.json non protegge ${MANAGER_CONFIG_FILES.join(', ')}, che decidono come il gestore e i suoi strumenti li lanciano: non li registro di nuovo. Una persona aggiunge a "protected" la regola sul glob ${MANAGER_CONFIG_RULE.glob} e rilancia lo strato 3, oppure cancella ${config.check.file} e rilancia lo strato 3, che torna ai passi generici.`);
+        }
         return checkFile(config, generated.steps.map((step) => {
           if (Array.isArray(step)) return step;
-          // The L1 filter holds when a script is recorded again, as when it first became a step: the Stop runs the check.
+          // The L1 filter holds when a script is recorded again, as when it first became a step: the Stop runs the
+          // check. It covers the pre and post scripts the manager runs around it.
           const script = typeof step.script === 'string' ? step.script : isManagerRun(step) ? step.argv[2] : null;
-          const now = script === null ? undefined : ctx.facts.pkg?.scripts?.[script];
-          if (typeof now === 'string' && REWRITES_OR_WAITS.test(now)) {
-            throw new Refusal(`Lo script ${q(script)} del passo ${q(step.name)} del check ora riscrive file o attende modifiche (--fix, --write, --watch, -u, …): non diventa un passo del check. Una persona cambia lo script, oppure cancella ${config.check.file} e rilancia lo strato 3.`);
+          const rewriting = script === null ? undefined : rewritingScript(ctx.facts.pkg?.scripts, script);
+          if (rewriting) {
+            throw new Refusal(`Lo script ${q(rewriting)} del passo ${q(step.name)} del check ora riscrive file o attende modifiche (--fix, --write, --watch, -u, …): non diventa un passo del check. Una persona cambia lo script, oppure cancella ${config.check.file} e rilancia lo strato 3.`);
           }
           if (typeof step.script === 'string') {
             // A JS-file step's argv comes from the script text: built again from package.json, never only re-recorded.

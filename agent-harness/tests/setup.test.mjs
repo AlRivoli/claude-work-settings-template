@@ -428,6 +428,38 @@ test('setup: a package.json script the check runs that changed, or gained a pre 
   assert.match(rewrites.stderr + rewrites.stdout, /"test"[^\n]*ora riscrive file o attende modifiche/);
   assert.equal(git(repo, 'status', '--porcelain').stdout, '', 'the refused layer wrote nothing');
 
+  // Third security review L1: the pre and post scripts the manager runs around a step pass the same filter.
+  write(repo, 'package.json', pkg({ ...scripts, posttest: 'vitest run -u' }));
+  git(repo, 'commit', '-q', '-am', 'post update');
+  const post = apply(repo, 3);
+  assert.equal(post.status, 1, post.stdout);
+  assert.match(post.stderr + post.stdout, /"posttest"[^\n]*ora riscrive file o attende modifiche/);
+  assert.equal(git(repo, 'status', '--porcelain').stdout, '', 'the refused layer wrote nothing');
+
+  // Third security review M1: recording the steps again needs the manager-config rule, as generating them does.
+  write(repo, 'package.json', pkg(scripts));
+  const harnessJson = path.join(repo, '.claude', 'harness.json');
+  const stripped = JSON.parse(fs.readFileSync(harnessJson, 'utf8'));
+  stripped.protected = stripped.protected.filter((rule) => !JSON.stringify(rule).includes('npmrc'));
+  fs.writeFileSync(harnessJson, `${JSON.stringify(stripped, null, 2)}\n`);
+  git(repo, 'commit', '-q', '-am', 'an older harness.json');
+  const unprotected = apply(repo, 3);
+  assert.equal(unprotected.status, 1, unprotected.stdout);
+  assert.match(unprotected.stderr + unprotected.stdout, /non protegge[^\n]*\.npmrc[^\n]*non li registro di nuovo/);
+  assert.equal(git(repo, 'status', '--porcelain').stdout, '', 'the refused layer wrote nothing');
+
+  // Third security review L1, first generation: a script whose pre script rewrites files does not become a step.
+  const withPre = project(t, { 'package.json': pkg({ ...scripts, pretest: 'prettier --write .' }), 'package-lock.json': '{}', 'tsconfig.json': '{}', '.gitignore': 'node_modules/\n',
+    'node_modules/npm/package.json': JSON.stringify({ name: 'npm', bin: { npm: 'bin/npm-cli.js' } }), 'node_modules/npm/bin/npm-cli.js': '' });
+  for (const n of [2, 3]) {
+    const r = apply(withPre, n);
+    assert.equal(r.status, 0, `S${n}: ${r.stderr}`);
+    assert.equal(commit(withPre, n).status, 0);
+  }
+  const preCheck = fs.readFileSync(path.join(withPre, 'scripts', 'check.mjs'), 'utf8');
+  assert.match(preCheck, /"run",\s*"lint"/);
+  assert.doesNotMatch(preCheck, /"run",\s*"test"/);
+
   // Without the protection in harness.json (a repo set up before), S3 does not write `<manager> run` steps.
   const old = project(t, { 'package.json': pkg(scripts), 'package-lock.json': '{}', 'tsconfig.json': '{}', '.gitignore': 'node_modules/\n',
     '.claude/harness.json': JSON.stringify(validateConfig(JSON.parse(fs.readFileSync(path.join(ASSETS, 'claude', 'harness.node-ts.json'), 'utf8')))),
@@ -617,6 +649,19 @@ test('setup: on Windows a simple script runs from its bin\'s JS file without a s
   assert.match(refused.stderr + refused.stdout, /non è più un solo comando semplice/);
   assert.equal(git(repo, 'status', '--porcelain').stdout, '', 'the refused layer wrote nothing');
   assert.equal(check().status, 1, 'the check stays red until a person deals with it');
+
+  // Third security review M1: a JS-file step's tool can start the manager, so recording it again without the
+  // manager-config rule in harness.json (an older version, or a person's change) is refused, not left to LAUNCHERS.
+  write(repo, 'package.json', pkg({ ...scripts, test: 'fakebin run --reporter=dot' }));
+  const harnessJson = path.join(repo, '.claude', 'harness.json');
+  const stripped = JSON.parse(fs.readFileSync(harnessJson, 'utf8'));
+  stripped.protected = stripped.protected.filter((rule) => !JSON.stringify(rule).includes('npmrc'));
+  fs.writeFileSync(harnessJson, `${JSON.stringify(stripped, null, 2)}\n`);
+  git(repo, 'commit', '-q', '-am', 'an older harness.json');
+  const unprotected = apply(repo, 3);
+  assert.equal(unprotected.status, 1, unprotected.stdout);
+  assert.match(unprotected.stderr + unprotected.stdout, /non protegge[^\n]*\.npmrc[^\n]*non li registro di nuovo/);
+  assert.equal(git(repo, 'status', '--porcelain').stdout, '', 'the refused layer wrote nothing');
 });
 
 // Field test B3: harness.json, written by JSON.stringify, and the reviewer's command, with double quotes, made
