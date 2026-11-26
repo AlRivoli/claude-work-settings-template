@@ -108,18 +108,43 @@ test('setup: S6 adds the local settings to .gitignore once, keeping the content 
   assert.equal(fs.readFileSync(path.join(negated, '.gitignore'), 'utf8'), `!${LOCAL_SETTINGS}\n${LOCAL_SETTINGS}\n`);
   assert.equal(git(negated, '-c', 'core.excludesFile=', 'check-ignore', '-q', '--no-index', LOCAL_SETTINGS).status, 0, 'now ignored');
 
-  // Review of B12: the line followed by its negation, or a line with leading spaces (which git keeps, so it matches
-  // nothing), does not count as present, with or without .claude/ in info/exclude.
-  for (const [gitignore, excluded] of [[`${LOCAL_SETTINGS}\n!${LOCAL_SETTINGS}\n`, false], [`${LOCAL_SETTINGS}\n!${LOCAL_SETTINGS}\n`, true], [`  ${LOCAL_SETTINGS}\n`, true]]) {
-    const repo = project(t, { ...S6_READY, '.gitignore': gitignore });
+  // Reviews of B12: whatever the .gitignore says, after S6 either the Stop sees the file ignored, and a second run
+  // changes nothing, or S6 refused and wrote nothing. Asserting the exact file content let glob negations, case
+  // variants and trailing whitespace git keeps slip through. info/exclude never counts for the Stop.
+  const L = LOCAL_SETTINGS;
+  const [TAB, NBSP, BOM] = [9, 0xa0, 0xfeff].map((c) => String.fromCharCode(c));
+  const hostile = [
+    [{ '.gitignore': `${L}\n!${L}\n` }],
+    [{ '.gitignore': `${L}\n!${L}\n` }, { excluded: true }],
+    [{ '.gitignore': `${L}\r\n!${L}\r\n` }, { excluded: true }],
+    [{ '.gitignore': `  ${L}\n` }, { excluded: true }],
+    [{ '.gitignore': `${L}\n!.claude/*.json\n` }],
+    [{ '.gitignore': `${L}\n!.claude/*.json\n` }, { excluded: true }],
+    [{ '.gitignore': `${L}\n!**/settings.local.json\n` }],
+    [{ '.gitignore': `${L}\n!.CLAUDE/settings.local.json\n` }, { ignorecase: 'true' }],
+    [{ '.gitignore': `${L}${TAB}\n` }],
+    [{ '.gitignore': `${L}${NBSP}\n` }],
+    [{ '.gitignore': `${BOM}${L}\n` }, { excluded: true }],
+    [{ '.gitignore': '.claude/\n' }, { excluded: true }],
+    [{ '.gitignore': `${L}\n`, '.claude/.gitignore': '!settings.local.json\n' }, { refused: true }],
+  ];
+  for (const [files, { excluded = false, ignorecase, refused = false } = {}] of hostile) {
+    const label = JSON.stringify({ files, excluded, ignorecase });
+    const repo = project(t, { ...S6_READY, ...files });
     if (excluded) fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '.claude/\n');
-    assert.equal(apply(repo, 6).status, 0);
-    assert.equal(fs.readFileSync(path.join(repo, '.gitignore'), 'utf8'), `${gitignore}${LOCAL_SETTINGS}\n`, JSON.stringify(gitignore));
-    // The Stop's view: only the project's .gitignore files, never info/exclude.
-    write(repo, LOCAL_SETTINGS, '{}\n');
-    assert.equal(git(repo, 'ls-files', '--others', '--exclude-per-directory=.gitignore', '--', LOCAL_SETTINGS).stdout, '', 'ignored for the Stop');
-    assert.equal(commit(repo, 6).status, 0);
-    assert.match(apply(repo, 6).stdout, /nessuna modifica/, 'then once only');
+    if (ignorecase) git(repo, 'config', 'core.ignorecase', ignorecase);
+    const r = apply(repo, 6);
+    if (refused) {
+      assert.notEqual(r.status, 0, label);
+      assert.match(r.stderr + r.stdout, /toglie l'ignore[^\n]*rilancia lo strato 6/, label);
+      assert.equal(fs.readFileSync(path.join(repo, '.gitignore'), 'utf8'), files['.gitignore'], `${label}: nothing written`);
+      continue;
+    }
+    assert.equal(r.status, 0, `${label}: ${r.stderr}`);
+    write(repo, L, '{}\n');
+    assert.equal(git(repo, '-c', 'core.excludesFile=', 'ls-files', '--others', '--exclude-per-directory=.gitignore', '--', L).stdout, '', `${label}: ignored for the Stop`);
+    assert.equal(commit(repo, 6).status, 0, label);
+    assert.match(apply(repo, 6).stdout, /nessuna modifica/, `${label}: then once only`);
   }
 
   for (const files of [{ '.gitignore': '**/*.local.json\n' }, { '.claude/.gitignore': 'settings.local.json\n' }]) {

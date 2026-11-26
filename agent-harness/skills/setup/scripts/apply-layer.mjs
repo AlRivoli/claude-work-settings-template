@@ -11,6 +11,7 @@
 // Exit 0 done or nothing to do, 1 refused. Time O(files of the layer).
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -473,13 +474,24 @@ const edit = (rel, change, raw = false) => ({ rel, kind: 'edit', change, raw });
 const LOCAL_SETTINGS = '.claude/settings.local.json';
 
 /**
- * True when a .gitignore of the project, not .git/info/exclude nor the global ignore, already ignores the local
- * settings. check-ignore -v also reports a last match that is a "!" pattern, which means not ignored.
+ * The rule that decides whether `rel` is ignored as the Stop sees it: only the project's .gitignore files, never
+ * .git/info/exclude nor the global ignore. Git does the matching (globs, negations, nested files, case), not a scan of
+ * the text. check-ignore always reads the info/exclude of its git dir, so it runs on an empty one with the repo as work
+ * tree; core.ignorecase comes from the repo, whose config the Stop's ls-files reads (unset means false). Returns
+ * `{ source, pattern }`, where a pattern starting with "!" means not ignored, or null when no rule matches.
  */
-function projectIgnores(repo, rel) {
-  const r = git(repo, ['-c', 'core.excludesFile=', 'check-ignore', '--no-index', '-v', '--', rel]);
-  const match = r.stdout.match(/^(.*?):\d+:(.*)\t/);
-  return r.status === 0 && match !== null && !match[2].startsWith('!') && !/(?:^|[\\/])info[\\/]exclude$/.test(match[1]);
+function stopIgnoreRule(repo, rel) {
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-harness-'));
+  try {
+    if (git(repo, ['init', '--bare', '--quiet', '--template=', empty]).status !== 0) throw new Refusal('git init non risponde.');
+    const ignorecase = git(repo, ['config', '--bool', 'core.ignorecase']).stdout.trim() || 'false';
+    const r = git(repo, ['-c', 'core.excludesFile=', '-c', `core.ignorecase=${ignorecase}`, `--git-dir=${empty}`, `--work-tree=${repo}`, 'check-ignore', '--no-index', '-v', '--', rel]);
+    if (r.status !== 0 && r.status !== 1) throw new Refusal(`git check-ignore non risponde: ${r.stderr.trim()}`);
+    const match = r.stdout.match(/^(.*?):\d+:(.*)\t/);
+    return match && { source: match[1], pattern: match[2] };
+  } finally {
+    fs.rmSync(empty, { recursive: true, force: true });
+  }
 }
 
 /** Appends lines to a file, created when missing, keeping the content and its line endings. `linesFor` gets the text. */
@@ -489,14 +501,19 @@ const appendLines = (rel, linesFor) => edit(rel, (text) => {
   const eol = text?.includes('\r\n') ? '\r\n' : '\n';
   return `${text ? `${text}${text.endsWith('\n') ? '' : eol}` : ''}${lines.join(eol)}${eol}`;
 }, true);
-// Not again when the last root .gitignore line naming the file ignores it: with the folder in info/exclude,
-// check-ignore reports the folder rule and not this line, so projectIgnores alone would append it on every run. A
-// later "!" line un-ignores it, so the line goes in again and, last, wins. Git drops trailing spaces, not leading ones.
-const gitignoreLine = (line) => appendLines('.gitignore', (text) => {
-  const naming = [line, `/${line}`, `!${line}`, `!/${line}`];
-  const last = text.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => naming.includes(l)).at(-1);
-  return last !== undefined && !last.startsWith('!') ? [] : [line];
-});
+/**
+ * The root .gitignore line that makes the Stop ignore `rel`, or nothing when it already does. Last in the root file, it
+ * beats any earlier root rule, a "!" included; a "!" in a nested .gitignore beats it, so that case is refused: the line
+ * would not help and would go in again on every run.
+ */
+function ignoreForStop(repo, rel) {
+  const rule = stopIgnoreRule(repo, rel);
+  if (rule && !rule.pattern.startsWith('!')) return [];
+  if (rule && rule.source !== '.gitignore') {
+    throw new Refusal(`${rule.source} toglie l'ignore a ${rel} con «${rule.pattern}», e una riga nel .gitignore della radice non lo batte: senza ignore lo Stop lo conta come file protetto cambiato e un git add -A può committare i tuoi permessi locali. Togli quella negazione e rilancia lo strato 6.`);
+  }
+  return [appendLines('.gitignore', () => [rel])];
+}
 
 const PRETTIER_CONFIG = /^(?:\.prettierrc(?:\..+)?|prettier\.config\.[cm]?[jt]s)$/;
 const PRETTIER_HEADER = '# agent-harness: files it writes in its own format, compared with the plugin\'s by verify';
@@ -731,7 +748,7 @@ function plan(layer, ctx) {
       const config = needConfig(ctx);
       if (!ctx.facts.has(config.check.file)) throw new Refusal(`Manca ${config.check.file}: applica prima lo strato 3.`);
       const files = [LIB, WEAKENING, owned('.claude/hooks/stop-check.mjs', 'claude/hooks/stop-check.mjs'), settingsEdit(6)];
-      return projectIgnores(ctx.repo, LOCAL_SETTINGS) ? files : [...files, gitignoreLine(LOCAL_SETTINGS)];
+      return [...files, ...ignoreForStop(ctx.repo, LOCAL_SETTINGS)];
     }
     case 7: {
       // Decided before any file is written: a deny that hides .env.example makes verify FAIL S7.
