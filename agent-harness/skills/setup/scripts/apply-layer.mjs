@@ -312,30 +312,35 @@ const isManagerRun = (step) => PACKAGE_MANAGERS.includes(step.argv?.[0]) && step
 // exits 0. Outside node_modules and dot folders, which node skips too.
 const NODE_TEST_NAME = /(?:^|\/)(?:[^/]+[.\-_]test|test-[^/]+|test)\.[cm]?js$|(?:^|\/)test\/(?:[^/]+\/)*[^/]+\.[cm]?js$/;
 const MAX_TEST_FILE_BYTES = 1024 * 1024;
+// node:test as a module specifier: import … from, a bare import, require() or import(); not a string in a comment.
+const LOADS_NODE_TEST = /\bfrom\s*(['"])node:test\1|\bimport\s*(['"])node:test\2|\b(?:require|import)\s*\(\s*(['"])node:test\3\s*\)/;
 
 /**
- * True when git tracks a file that a bare `node --test` collects and that loads node:test. Only tracked files: an
- * ignored or untracked one is not in a clone or in CI, where the step would find nothing and exit 0. A link is not
- * read. False when git does not answer. Time O(tracked files), space O(tracked paths).
+ * The files git tracks that a bare `node --test` collects: `tests`, those that load node:test, and `others`, which it
+ * runs too. Only tracked files: an ignored or untracked one is not in a clone or in CI, where the step would find
+ * nothing and exit 0. A link is not read. Both empty when git does not answer. Time O(tracked files + bytes of the
+ * collected ones), space O(tracked paths).
  */
-function hasNodeTests(root) {
+function nodeTestFiles(root) {
+  const found = { tests: [], others: [] };
   let listing;
   try {
     listing = git(root, ['ls-files', '-z']);
   } catch {
-    return false; // no git: nothing tracked to vouch for
+    return found; // no git: nothing tracked to vouch for
   }
-  if (listing.status !== 0) return false;
-  return listing.stdout.split('\0').some((rel) => {
-    if (!NODE_TEST_NAME.test(rel) || rel.split('/').some((part) => part.startsWith('.') || part === 'node_modules')) return false;
+  if (listing.status !== 0) return found;
+  for (const rel of listing.stdout.split('\0')) {
+    if (!NODE_TEST_NAME.test(rel) || rel.split('/').some((part) => part.startsWith('.') || part === 'node_modules')) continue;
+    let loads = false;
     try {
       const file = path.join(root, ...rel.split('/'));
       const stat = fs.lstatSync(file);
-      return stat.isFile() && stat.size <= MAX_TEST_FILE_BYTES && /['"]node:test['"]/.test(fs.readFileSync(file, 'utf8'));
-    } catch {
-      return false; // not on disk
-    }
-  });
+      loads = stat.isFile() && stat.size <= MAX_TEST_FILE_BYTES && LOADS_NODE_TEST.test(fs.readFileSync(file, 'utf8'));
+    } catch { /* not on disk: node runs nothing there either */ }
+    (loads ? found.tests : found.others).push(rel);
+  }
+  return found;
 }
 
 /**
@@ -370,12 +375,20 @@ export function buildSteps(facts, profiles, managerConfigProtected = false) {
     if (own.test) steps.push(step('test'));
     else if (facts.nodeDep('vitest')) steps.push({ name: 'test', argv: ['vitest', 'run'] });
     else if (facts.nodeDep('jest')) steps.push({ name: 'test', argv: ['jest'] });
-    else if (/\bnode\s+--test\b/.test(testScript ?? '')) steps.push({ name: 'test', argv: ['node', '--test'] });
-    // No test script (npm init's placeholder is none): node:test files that a bare `node --test` collects. Bare, not
-    // the folders found now: it collects test files added later anywhere, and Node 22 fails on a folder argument
-    // (MODULE_NOT_FOUND) where Node 26 accepts it.
-    else if ((typeof testScript !== 'string' || /no test specified/.test(testScript)) && hasNodeTests(facts.root)) steps.push({ name: 'test', argv: ['node', '--test'] });
-    else notes.push('nessun test runner riconosciuto (vitest, jest, node --test)');
+    else {
+      // A `node --test` script, or no test script (npm init's placeholder is none) and node:test files that a bare
+      // `node --test` collects. Bare, not the folders found now: it collects test files added later anywhere, and
+      // Node 22 fails on a folder argument (MODULE_NOT_FOUND) where Node 26 accepts it.
+      const byScript = /\bnode\s+--test\b/.test(testScript ?? '');
+      const noScript = typeof testScript !== 'string' || /no test specified/.test(testScript);
+      const found = byScript || noScript ? nodeTestFiles(facts.root) : { tests: [], others: [] };
+      if (byScript || found.tests.length > 0) {
+        steps.push({ name: 'test', argv: ['node', '--test'] });
+        // It runs every file with a test's name: the person sees those that are not node:test files.
+        const { others } = found;
+        if (others.length > 0) notes.push(`node --test esegue anche ${others.length} file che non caricano node:test, per il loro nome: ${others.slice(0, 10).map((rel) => q(rel)).join(', ')}${others.length > 10 ? ', …' : ''}. Rinominali se non sono test`);
+      } else notes.push('nessun test runner riconosciuto (vitest, jest, node --test)');
+    }
     if (facts.nodeDep('knip')) steps.push({ name: 'dead-code', argv: ['knip'] });
     else notes.push('nessuno strumento per il codice morto (knip)');
   }

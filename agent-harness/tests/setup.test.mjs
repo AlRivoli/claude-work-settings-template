@@ -665,6 +665,20 @@ test('setup: without a package.json test script, node:test files under node --te
     ['node_modules/x/a.test.mjs', NODE_TEST], ['.hidden/a.test.mjs', NODE_TEST]]) {
     assert.equal(testStep({ [rel]: content }), undefined, rel);
   }
+  // Security review MEDIUM-1: node:test counts only as a module specifier, never as a string in a comment.
+  assert.equal(testStep({ 'a.test.mjs': "// these tests will move to 'node:test'\nconsole.log('smoke');\n" }), undefined, 'a comment');
+  for (const text of ["import 'node:test';\n", 'import { test } from "node:test";\n', "const { test } = require('node:test');\n", "const { test } = await import( 'node:test' );\n"]) {
+    assert.equal(testStep({ 'a.test.mjs': text }), 'node --test', text);
+  }
+  // The step runs every file with a test's name: S3 names those that do not load node:test (how many, the first 10).
+  const notesOf = (files) => buildSteps(repoFacts(project(t, files)), ['node-ts']).notes.join('\n');
+  const smoke = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`scripts/smoke${i}-test.js`, 'console.log(1);\n']));
+  const many = notesOf({ 'a.test.mjs': NODE_TEST, ...smoke });
+  assert.match(many, /node --test esegue anche 12 file che non caricano node:test/, many);
+  assert.equal((many.match(/scripts\/smoke\d+-test\.js/g) ?? []).length, 10, many);
+  const byScript = notesOf({ 'package.json': JSON.stringify({ name: 'demo', scripts: { test: 'node --test' } }), 'scripts/smoke-test.js': 'console.log(1);\n' });
+  assert.match(byScript, /1 file[^\n]*"scripts\/smoke-test\.js"/, 'the step a node --test script gives runs them too');
+  assert.doesNotMatch(notesOf({ 'a.test.mjs': NODE_TEST }), /non caricano node:test/);
   // Security review LOW-MEDIUM-1: only tracked files count. An ignored one is not in a clone or in CI, where a bare
   // `node --test` would find nothing and exit 0.
   assert.equal(testStep({ '.gitignore': 'local/\n', 'local/a.test.mjs': NODE_TEST }), undefined, 'a file git ignores');
