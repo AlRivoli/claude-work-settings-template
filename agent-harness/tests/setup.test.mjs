@@ -689,7 +689,7 @@ test('setup: S3 generates again a check with no steps, with the same protection 
   assert.equal(spawnSync(process.execPath, [checkFile], { cwd: repo, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] }).status, 0);
   assert.match(apply(repo, 3).stdout, /nessuna modifica/);
   // A list a person wrote is never replaced.
-  fs.writeFileSync(checkFile, text.replace('{"name":"test","argv":["node","--test"]}', '{"name":"unit","argv":["node","--test","tests/"]}'));
+  fs.writeFileSync(checkFile, text.replace('{"name":"test","argv":["node","--test"]}', '{"name":"unit","argv":["node","--test","tests/*.test.mjs"]}'));
   git(repo, 'commit', '-q', '-am', 'own steps');
   assert.match(apply(repo, 3).stdout, /nessuna modifica/);
 });
@@ -919,6 +919,25 @@ test('setup: a repo file that git ignores is never edited nor force-staged; noth
 test('setup: no file with a secret\'s name is ever written or staged', () => {
   for (const rel of ['.env', 'scripts/.env.local', '.envrc', 'server.key', 'certs/a.pem', 'id_rsa', 'id_ed25519.bak', '.ENV']) assert.ok(isSecretPath(rel), rel);
   for (const rel of ['scripts/check.mjs', '.env.example', '.claude/settings.json', '.gitignore', 'AGENTS.md', 'id_rsa.pub']) assert.ok(!isSecretPath(rel), rel);
+});
+
+// Field test: a repo with no package.json got `npm install` in its CI and an npm entry in Dependabot.
+test('setup: without a package.json S9 installs no Node dependencies and Dependabot has no npm entry', (t) => {
+  const repo = project(t, { 'tests/a.test.mjs': NODE_TEST });
+  for (const n of [2, 3, 9]) {
+    const r = apply(repo, n, ...(n === 2 ? ['--profile', 'node-ts', '--ci', 'github,gitlab'] : []));
+    assert.equal(r.status, 0, `S${n}: ${r.stderr}`);
+    assert.equal(commit(repo, n).status, 0);
+  }
+  const workflow = fs.readFileSync(path.join(repo, '.github', 'workflows', 'harness.yml'), 'utf8');
+  assert.match(workflow, /uses: actions\/setup-node@[0-9a-f]{40}/, 'the check still needs node');
+  assert.doesNotMatch(workflow, /Install Node dependencies|\bnpm\b/);
+  const dependabot = fs.readFileSync(path.join(repo, '.github', 'dependabot.yml'), 'utf8');
+  assert.match(dependabot, /package-ecosystem: github-actions/);
+  assert.doesNotMatch(dependabot, /\bnpm\b/);
+  const gitlab = fs.readFileSync(path.join(repo, '.gitlab-ci.yml'), 'utf8');
+  assert.match(gitlab, /\n {2}script:\n {4}- node scripts\/check\.mjs\n/, 'the check job runs the check, with no install line before it');
+  assert.doesNotMatch(gitlab.split('\nweakening:')[0], /\bnpm\b/);
 });
 
 test('setup: a Python-only repo gets check.py and never a Node command', (t) => {

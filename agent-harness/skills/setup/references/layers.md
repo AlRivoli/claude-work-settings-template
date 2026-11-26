@@ -55,6 +55,7 @@ Ogni strato chiude un modo preciso in cui l'agente sbaglia. `apply-layer.mjs <N>
 - **S8.** Lo attiva l'umano con `git config core.hooksPath .githooks`. In un worktree collegato quella configurazione è condivisa: decide l'umano.
 - **S9.**
   - GitHub: action fissate per SHA con la versione in commento, `permissions: contents: read`, nessun segreto; Dependabot aggiorna i pin.
+  - Senza `package.json` la CI non installa dipendenze Node e `dependabot.yml` non ha la voce `npm`; `setup-node` resta, perché il check gira con node. I file della CI si scrivono solo se mancano: in un repo configurato prima, la riga `npm install` e la voce `npm` le toglie una persona.
   - GitLab: immagini fissate per digest, con la data accanto al pin, aggiornate a mano. GitLab non ha un Dependabot integrato: per gli aggiornamenti automatici di solito si usa Renovate.
   - Il gate sugli indebolimenti gira contro il merge-base e rifiuta (exit 2) un percorso che differisce da un file protetto solo per maiuscole o per un punto finale.
   - Il job `protected-files` prende script e regole dal ramo base e non esegue codice della PR. È informativo, non un gate: lo definisce il file della CI della PR stessa, che quindi può cambiarlo. Se la PR tocca un file protetto, anche con un commit fatto da Bash, fallisce apposta per indicarlo a chi rivede.

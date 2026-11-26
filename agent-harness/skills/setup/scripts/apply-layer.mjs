@@ -447,7 +447,9 @@ const INSTALL = {
   'yarn.lock': 'corepack enable && yarn install --immutable',
 };
 
+/** The CI line that installs the Node dependencies, or null without a package.json: nothing to install. */
 function nodeInstall(facts) {
+  if (!facts.has('package.json')) return null;
   const lock = Object.keys(INSTALL).find(facts.has);
   return lock ? INSTALL[lock] : 'npm install # nessun lockfile: fissa le dipendenze e usa npm ci';
 }
@@ -462,7 +464,9 @@ function githubWorkflow(facts, config) {
   const steps = [];
   if (config.profiles.includes('node-ts')) {
     const version = facts.has('.nvmrc') ? 'node-version-file: .nvmrc' : facts.has('.node-version') ? 'node-version-file: .node-version' : 'node-version: 22';
-    steps.push('      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0', '        with:', `          ${version}`, '      - name: Install Node dependencies', `        run: ${nodeInstall(facts)}`);
+    steps.push('      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0', '        with:', `          ${version}`);
+    const install = nodeInstall(facts);
+    if (install) steps.push('      - name: Install Node dependencies', `        run: ${install}`);
   }
   if (config.profiles.includes('python')) {
     const version = facts.has('.python-version') ? 'python-version-file: .python-version' : 'python-version: "3.12"';
@@ -471,9 +475,9 @@ function githubWorkflow(facts, config) {
   return asset('ci/github/harness.yml').replace('{{SETUP}}', steps.join('\n')).replace('{{CHECK}}', config.check.argv.join(' '));
 }
 
-function dependabot(config) {
+function dependabot(facts, config) {
   const block = (eco) => `  - package-ecosystem: ${eco}\n    directory: /\n    schedule:\n      interval: weekly`;
-  const ecosystems = [config.profiles.includes('node-ts') && block('npm'), config.profiles.includes('python') && block('pip')].filter(Boolean);
+  const ecosystems = [config.profiles.includes('node-ts') && facts.has('package.json') && block('npm'), config.profiles.includes('python') && block('pip')].filter(Boolean);
   return asset('ci/github/dependabot.yml').replace('{{ECOSYSTEMS}}\n', ecosystems.length ? `${ecosystems.join('\n')}\n` : '');
 }
 
@@ -497,7 +501,7 @@ function gitlabCi(facts, config) {
   return asset('ci/gitlab/gitlab-ci.yml')
     .replace('{{IMAGE_NOTE}}', note + mixedNote)
     .replace('{{IMAGE}}', image)
-    .replace('{{INSTALL}}', install.map((i) => `    - ${i}`).join('\n'))
+    .replace('{{INSTALL}}\n', install.map((i) => `    - ${i}\n`).join(''))
     .replace('{{CHECK}}', config.check.argv.join(' '));
 }
 
@@ -845,7 +849,7 @@ function plan(layer, ctx) {
       if (!config.check.argv.every((a) => /^[\w./-]+$/.test(a))) throw new Refusal('check.argv contiene caratteri che la CI non può scrivere così come sono: scrivi la CI a mano.');
       if (config.ci.length === 0) throw new Refusal('harness.json ha "ci": []. Indica --ci github o gitlab allo strato 2, o correggi "ci" a mano.');
       const files = [LIB, WEAKENING];
-      if (config.ci.includes('github')) files.push(keep('.github/workflows/harness.yml', () => githubWorkflow(ctx.facts, config)), keep('.github/dependabot.yml', () => dependabot(config)), keep('.github/CODEOWNERS', () => codeowners(config)));
+      if (config.ci.includes('github')) files.push(keep('.github/workflows/harness.yml', () => githubWorkflow(ctx.facts, config)), keep('.github/dependabot.yml', () => dependabot(ctx.facts, config)), keep('.github/CODEOWNERS', () => codeowners(config)));
       if (config.ci.includes('gitlab')) files.push(keep('.gitlab-ci.yml', () => gitlabCi(ctx.facts, config)), keep('.gitlab/CODEOWNERS', () => codeowners(config)));
       return files;
     }

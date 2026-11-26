@@ -79,7 +79,7 @@ Oltre a quelli scritti sopra (`.gitignore` e PATH):
 - Fuori da `pyproject.toml` e `package.json`, la configurazione si legge riga per riga (`setup.cfg`, `tox.ini`, `ruff.toml`, `mypy.ini`, `.coveragerc`, `jest.config.*`): una voce aggiunta a un elenco su più righe lì non dà risultati.
 - Dalla prima review di sicurezza:
   - gli hook lasciano passare se Node manca o se Claude Code li chiude per timeout;
-  - la CI generata installa con `pip install` senza `--require-hashes`, oppure con `npm install` quando manca il lockfile;
+  - la CI generata installa con `pip install` senza `--require-hashes`, oppure con `npm install` quando manca il lockfile (senza `package.json` non installa niente per Node);
   - Dependabot non ha un periodo di attesa;
   - i dinieghi del guard non lasciano un log durevole.
 
