@@ -307,6 +307,44 @@ function ownScriptSteps(facts, notes, managerConfigProtected) {
 
 const isManagerRun = (step) => PACKAGE_MANAGERS.includes(step.argv?.[0]) && step.argv[1] === 'run';
 
+// The names a bare `node --test` collects on Node 20 and later (*.test.js, *-test.js, *_test.js, test-*.js, test.js,
+// any file under a test/ folder), JavaScript only: Node 20 does not collect TypeScript, and a step that finds no file
+// exits 0. Outside node_modules and dot folders, which node skips too.
+const NODE_TEST_NAME = /(?:^|\/)(?:[^/]+[.\-_]test|test-[^/]+|test)\.[cm]?js$|(?:^|\/)test\/(?:[^/]+\/)*[^/]+\.[cm]?js$/;
+const MAX_WALK_ENTRIES = 100_000;
+const MAX_TEST_FILE_BYTES = 1024 * 1024;
+
+/**
+ * True when the repo holds a file that a bare `node --test` collects and that loads node:test. Links are not followed.
+ * Time O(entries walked), bounded; space O(folders pending).
+ */
+function hasNodeTests(root) {
+  const pending = [''];
+  let seen = 0;
+  while (pending.length > 0 && seen < MAX_WALK_ENTRIES) {
+    const dir = pending.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(path.join(root, ...dir.split('/')), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      seen += 1;
+      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      const rel = dir ? `${dir}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) pending.push(rel);
+      else if (entry.isFile() && NODE_TEST_NAME.test(rel)) {
+        const file = path.join(root, ...rel.split('/'));
+        try {
+          if (fs.statSync(file).size <= MAX_TEST_FILE_BYTES && /['"]node:test['"]/.test(fs.readFileSync(file, 'utf8'))) return true;
+        } catch { /* unreadable: not a test file we can vouch for */ }
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * The steps of the single check, from the repo's scripts and the tools it declares; `notes` lists what is missing.
  * The repo's scripts run only when `managerConfigProtected` (fail closed).
@@ -335,10 +373,15 @@ export function buildSteps(facts, profiles, managerConfigProtected = false) {
       steps.push({ name: 'types', argv: solution ? [tsc, '-b', '--noEmit'] : [tsc, '--noEmit'] });
       if (solution) notes.push(`tsconfig.json ha solo "references": il passo dei tipi è ${tsc} -b --noEmit (TypeScript 5.6 o più recente) e vuole i tsconfig che genera il framework (es. nuxt prepare)`);
     } else if (facts.nodeDep('typescript')) notes.push('typescript senza tsconfig.json alla radice: passo dei tipi da aggiungere a mano');
+    const testScript = facts.pkg?.scripts?.test;
     if (own.test) steps.push(step('test'));
     else if (facts.nodeDep('vitest')) steps.push({ name: 'test', argv: ['vitest', 'run'] });
     else if (facts.nodeDep('jest')) steps.push({ name: 'test', argv: ['jest'] });
-    else if (/\bnode\s+--test\b/.test(facts.pkg?.scripts?.test ?? '')) steps.push({ name: 'test', argv: ['node', '--test'] });
+    else if (/\bnode\s+--test\b/.test(testScript ?? '')) steps.push({ name: 'test', argv: ['node', '--test'] });
+    // No test script (npm init's placeholder is none): node:test files that a bare `node --test` collects. Bare, not
+    // the folders found now: it collects test files added later anywhere, and folder arguments mean different
+    // things on Node 20 and on 21 and later.
+    else if ((typeof testScript !== 'string' || /no test specified/.test(testScript)) && hasNodeTests(facts.root)) steps.push({ name: 'test', argv: ['node', '--test'] });
     else notes.push('nessun test runner riconosciuto (vitest, jest, node --test)');
     if (facts.nodeDep('knip')) steps.push({ name: 'dead-code', argv: ['knip'] });
     else notes.push('nessuno strumento per il codice morto (knip)');

@@ -632,7 +632,39 @@ test('setup: without a manager, a simple script becomes a JS-file step; one that
   }
 });
 
-test('setup: on Windows a simple script runs from its bin\'s JS file without a shell, and a changed script is red without running', { skip: !WIN && 'the managers start without a shell here' }, (t) => {
+// Field test: a Claude Code plugin marketplace with no package.json, whose only tests were node:test files run by
+// hand. S3 found no runner and wrote an empty check, red on every Stop.
+const NODE_TEST = "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('one', () => assert.equal(1, 1));\n";
+
+test('setup: without a package.json test script, node:test files under node --test\'s default names give a node --test step', (t) => {
+  const repo = project(t, { 'plugin/tests/a.test.mjs': NODE_TEST });
+  assert.equal(apply(repo, 2, '--profile', 'node-ts', '--ci', 'github').status, 0);
+  assert.equal(commit(repo, 2).status, 0);
+  const s3 = apply(repo, 3);
+  assert.equal(s3.status, 0, s3.stderr);
+  assert.doesNotMatch(s3.stdout, /nessun test runner/, s3.stdout);
+  assert.ok(fs.readFileSync(path.join(repo, 'scripts', 'check.mjs'), 'utf8').includes('{"name":"test","argv":["node","--test"]}'));
+  const r = spawnSync(process.execPath, [path.join(repo, 'scripts', 'check.mjs')], { cwd: repo, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(r.status, 0, r.stdout);
+
+  const testStep = (files) => {
+    const root = tempDir(t);
+    for (const [rel, content] of Object.entries(files)) write(root, rel, content);
+    return buildSteps(repoFacts(root), ['node-ts']).steps.find((s) => s.name === 'test')?.argv.join(' ');
+  };
+  for (const rel of ['a.test.js', 'src/b-test.cjs', 'c_test.mjs', 'test-d.mjs', 'pkg/test.js', 'test/helpers/e.mjs']) {
+    assert.equal(testStep({ [rel]: NODE_TEST }), 'node --test', rel);
+  }
+  // Only names node --test collects by default, and only node:test files: anything else would run no test.
+  for (const [rel, content] of [['a.spec.mjs', NODE_TEST], ['__tests__/a.mjs', NODE_TEST], ['a.test.ts', NODE_TEST], ['a.test.js', "test('x', () => expect(1).toBe(1));\n"],
+    ['node_modules/x/a.test.mjs', NODE_TEST], ['.hidden/a.test.mjs', NODE_TEST]]) {
+    assert.equal(testStep({ [rel]: content }), undefined, rel);
+  }
+  assert.equal(testStep({ 'package.json': JSON.stringify({ name: 'demo', scripts: { test: 'echo "Error: no test specified" && exit 1' } }), 'a.test.mjs': NODE_TEST }), 'node --test', 'npm init\'s placeholder is no test script');
+  assert.equal(testStep({ 'package.json': JSON.stringify({ name: 'demo', scripts: { test: 'tape a.test.mjs' } }), 'a.test.mjs': NODE_TEST }), undefined, 'the repo\'s own test script decides');
+});
+
+test('setup: on Windows a simple script runs from its bin\'s JS file without a shell, and a changed script is red without running',{ skip: !WIN && 'the managers start without a shell here' }, (t) => {
   const pkg = (scripts) => `${JSON.stringify({ name: 'demo', scripts, devDependencies: { fakebin: '1' } }, null, 2)}\n`;
   const scripts = { test: 'fakebin run --flag', lint: 'fakebin lint && fakebin fmt' };
   const repo = project(t, {
