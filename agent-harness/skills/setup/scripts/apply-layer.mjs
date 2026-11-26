@@ -489,9 +489,14 @@ const appendLines = (rel, linesFor) => edit(rel, (text) => {
   const eol = text?.includes('\r\n') ? '\r\n' : '\n';
   return `${text ? `${text}${text.endsWith('\n') ? '' : eol}` : ''}${lines.join(eol)}${eol}`;
 }, true);
-// Not again when the root .gitignore already has the line: with the folder in info/exclude, check-ignore reports the
-// folder rule and not this line, so projectIgnores alone would append it on every run.
-const gitignoreLine = (line) => appendLines('.gitignore', (text) => (text.split(/\r?\n/).some((l) => [line, `/${line}`].includes(l.trim())) ? [] : [line]));
+// Not again when the last root .gitignore line naming the file ignores it: with the folder in info/exclude,
+// check-ignore reports the folder rule and not this line, so projectIgnores alone would append it on every run. A
+// later "!" line un-ignores it, so the line goes in again and, last, wins. Git drops trailing spaces, not leading ones.
+const gitignoreLine = (line) => appendLines('.gitignore', (text) => {
+  const naming = [line, `/${line}`, `!${line}`, `!/${line}`];
+  const last = text.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => naming.includes(l)).at(-1);
+  return last !== undefined && !last.startsWith('!') ? [] : [line];
+});
 
 const PRETTIER_CONFIG = /^(?:\.prettierrc(?:\..+)?|prettier\.config\.[cm]?[jt]s)$/;
 const PRETTIER_HEADER = '# agent-harness: files it writes in its own format, compared with the plugin\'s by verify';

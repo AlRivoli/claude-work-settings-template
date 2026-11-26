@@ -108,6 +108,20 @@ test('setup: S6 adds the local settings to .gitignore once, keeping the content 
   assert.equal(fs.readFileSync(path.join(negated, '.gitignore'), 'utf8'), `!${LOCAL_SETTINGS}\n${LOCAL_SETTINGS}\n`);
   assert.equal(git(negated, '-c', 'core.excludesFile=', 'check-ignore', '-q', '--no-index', LOCAL_SETTINGS).status, 0, 'now ignored');
 
+  // Review of B12: the line followed by its negation, or a line with leading spaces (which git keeps, so it matches
+  // nothing), does not count as present, with or without .claude/ in info/exclude.
+  for (const [gitignore, excluded] of [[`${LOCAL_SETTINGS}\n!${LOCAL_SETTINGS}\n`, false], [`${LOCAL_SETTINGS}\n!${LOCAL_SETTINGS}\n`, true], [`  ${LOCAL_SETTINGS}\n`, true]]) {
+    const repo = project(t, { ...S6_READY, '.gitignore': gitignore });
+    if (excluded) fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '.claude/\n');
+    assert.equal(apply(repo, 6).status, 0);
+    assert.equal(fs.readFileSync(path.join(repo, '.gitignore'), 'utf8'), `${gitignore}${LOCAL_SETTINGS}\n`, JSON.stringify(gitignore));
+    // The Stop's view: only the project's .gitignore files, never info/exclude.
+    write(repo, LOCAL_SETTINGS, '{}\n');
+    assert.equal(git(repo, 'ls-files', '--others', '--exclude-per-directory=.gitignore', '--', LOCAL_SETTINGS).stdout, '', 'ignored for the Stop');
+    assert.equal(commit(repo, 6).status, 0);
+    assert.match(apply(repo, 6).stdout, /nessuna modifica/, 'then once only');
+  }
+
   for (const files of [{ '.gitignore': '**/*.local.json\n' }, { '.claude/.gitignore': 'settings.local.json\n' }]) {
     const ignored = project(t, { ...S6_READY, ...files });
     const r = apply(ignored, 6);
