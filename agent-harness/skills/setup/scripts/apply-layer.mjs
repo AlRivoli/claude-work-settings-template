@@ -474,23 +474,31 @@ const edit = (rel, change, raw = false) => ({ rel, kind: 'edit', change, raw });
 const LOCAL_SETTINGS = '.claude/settings.local.json';
 
 /**
- * The rule that decides whether `rel` is ignored as the Stop sees it: only the project's .gitignore files, never
+ * The rules that decide whether `rel` is ignored as the Stop sees it: only the project's .gitignore files, never
  * .git/info/exclude nor the global ignore. Git does the matching (globs, negations, nested files, case), not a scan of
  * the text. check-ignore always reads the info/exclude of its git dir, so it runs on an empty one with the repo as work
- * tree; core.ignorecase comes from the repo, whose config the Stop's ls-files reads (unset means false). Returns
- * `{ source, pattern }`, where a pattern starting with "!" means not ignored, or null when no rule matches.
+ * tree. core.ignorecase is set per clone while .gitignore is shared, so both values are asked: a Windows or macOS
+ * clone of the same repo matches without case. Returns one `{ source, pattern }` or null (no rule matches) per value,
+ * where a pattern starting with "!" means not ignored.
  */
-function stopIgnoreRule(repo, rel) {
-  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-harness-'));
+function stopIgnoreRules(repo, rel) {
+  let empty;
+  try {
+    empty = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-harness-'));
+  } catch (e) {
+    throw new Refusal(`Non posso creare una cartella temporanea in ${os.tmpdir()} (${e.code}): controlla TEMP/TMP e rilancia lo strato.`);
+  }
   try {
     if (git(repo, ['init', '--bare', '--quiet', '--template=', empty]).status !== 0) throw new Refusal('git init non risponde.');
-    const ignorecase = git(repo, ['config', '--bool', 'core.ignorecase']).stdout.trim() || 'false';
-    const r = git(repo, ['-c', 'core.excludesFile=', '-c', `core.ignorecase=${ignorecase}`, `--git-dir=${empty}`, `--work-tree=${repo}`, 'check-ignore', '--no-index', '-v', '--', rel]);
-    if (r.status !== 0 && r.status !== 1) throw new Refusal(`git check-ignore non risponde: ${r.stderr.trim()}`);
-    const match = r.stdout.match(/^(.*?):\d+:(.*)\t/);
-    return match && { source: match[1], pattern: match[2] };
+    return ['false', 'true'].map((ignorecase) => {
+      const r = git(repo, ['-c', 'core.excludesFile=', '-c', `core.ignorecase=${ignorecase}`, `--git-dir=${empty}`, `--work-tree=${repo}`, 'check-ignore', '--no-index', '-v', '--', rel]);
+      if (r.status !== 0 && r.status !== 1) throw new Refusal(`git check-ignore non risponde: ${r.stderr.trim()}`);
+      const match = r.stdout.match(/^(.*?):\d+:(.*)\t/);
+      return match && { source: match[1], pattern: match[2] };
+    });
   } finally {
-    fs.rmSync(empty, { recursive: true, force: true });
+    // A cleanup failure (a transient lock on Windows) must not hide the answer: the folder is empty and in TEMP.
+    try { fs.rmSync(empty, { recursive: true, force: true, maxRetries: 3 }); } catch { /* left in TEMP */ }
   }
 }
 
@@ -507,10 +515,11 @@ const appendLines = (rel, linesFor) => edit(rel, (text) => {
  * would not help and would go in again on every run.
  */
 function ignoreForStop(repo, rel) {
-  const rule = stopIgnoreRule(repo, rel);
-  if (rule && !rule.pattern.startsWith('!')) return [];
-  if (rule && rule.source !== '.gitignore') {
-    throw new Refusal(`${rule.source} toglie l'ignore a ${rel} con «${rule.pattern}», e una riga nel .gitignore della radice non lo batte: senza ignore lo Stop lo conta come file protetto cambiato e un git add -A può committare i tuoi permessi locali. Togli quella negazione e rilancia lo strato 6.`);
+  const rules = stopIgnoreRules(repo, rel);
+  if (rules.every((rule) => rule && !rule.pattern.startsWith('!'))) return [];
+  const nested = rules.find((rule) => rule && rule.pattern.startsWith('!') && rule.source !== '.gitignore');
+  if (nested) {
+    throw new Refusal(`${nested.source} toglie l'ignore a ${rel} con «${nested.pattern}», e una riga nel .gitignore della radice non lo batte: senza ignore lo Stop lo conta come file protetto cambiato e un git add -A può committare i tuoi permessi locali. Togli quella negazione e rilancia lo strato 6.`);
   }
   return [appendLines('.gitignore', () => [rel])];
 }

@@ -122,6 +122,9 @@ test('setup: S6 adds the local settings to .gitignore once, keeping the content 
     [{ '.gitignore': `${L}\n!.claude/*.json\n` }, { excluded: true }],
     [{ '.gitignore': `${L}\n!**/settings.local.json\n` }],
     [{ '.gitignore': `${L}\n!.CLAUDE/settings.local.json\n` }, { ignorecase: 'true' }],
+    // core.ignorecase is per clone, .gitignore is shared: both views count, whatever this clone says.
+    [{ '.gitignore': `${L}\n!.CLAUDE/settings.local.json\n` }, { ignorecase: 'false' }],
+    [{ '.gitignore': '.CLAUDE/settings.local.json\n' }, { ignorecase: 'true' }],
     [{ '.gitignore': `${L}${TAB}\n` }],
     [{ '.gitignore': `${L}${NBSP}\n` }],
     [{ '.gitignore': `${BOM}${L}\n` }, { excluded: true }],
@@ -137,12 +140,14 @@ test('setup: S6 adds the local settings to .gitignore once, keeping the content 
     if (refused) {
       assert.notEqual(r.status, 0, label);
       assert.match(r.stderr + r.stdout, /toglie l'ignore[^\n]*rilancia lo strato 6/, label);
-      assert.equal(fs.readFileSync(path.join(repo, '.gitignore'), 'utf8'), files['.gitignore'], `${label}: nothing written`);
+      assert.equal(git(repo, 'status', '--porcelain').stdout, '', `${label}: nothing written`);
       continue;
     }
     assert.equal(r.status, 0, `${label}: ${r.stderr}`);
     write(repo, L, '{}\n');
-    assert.equal(git(repo, '-c', 'core.excludesFile=', 'ls-files', '--others', '--exclude-per-directory=.gitignore', '--', L).stdout, '', `${label}: ignored for the Stop`);
+    for (const view of ['false', 'true']) {
+      assert.equal(git(repo, '-c', 'core.excludesFile=', '-c', `core.ignorecase=${view}`, 'ls-files', '--others', '--exclude-per-directory=.gitignore', '--', L).stdout, '', `${label}: ignored for the Stop (ignorecase ${view})`);
+    }
     assert.equal(commit(repo, 6).status, 0, label);
     assert.match(apply(repo, 6).stdout, /nessuna modifica/, `${label}: then once only`);
   }
