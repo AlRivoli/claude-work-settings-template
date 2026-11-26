@@ -379,8 +379,8 @@ export function buildSteps(facts, profiles, managerConfigProtected = false) {
     else if (facts.nodeDep('jest')) steps.push({ name: 'test', argv: ['jest'] });
     else if (/\bnode\s+--test\b/.test(testScript ?? '')) steps.push({ name: 'test', argv: ['node', '--test'] });
     // No test script (npm init's placeholder is none): node:test files that a bare `node --test` collects. Bare, not
-    // the folders found now: it collects test files added later anywhere, and folder arguments mean different
-    // things on Node 20 and on 21 and later.
+    // the folders found now: it collects test files added later anywhere, and Node 22 fails on a folder argument
+    // (MODULE_NOT_FOUND) where Node 26 accepts it.
     else if ((typeof testScript !== 'string' || /no test specified/.test(testScript)) && hasNodeTests(facts.root)) steps.push({ name: 'test', argv: ['node', '--test'] });
     else notes.push('nessun test runner riconosciuto (vitest, jest, node --test)');
     if (facts.nodeDep('knip')) steps.push({ name: 'dead-code', argv: ['knip'] });

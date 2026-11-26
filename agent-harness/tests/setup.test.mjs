@@ -644,8 +644,17 @@ test('setup: without a package.json test script, node:test files under node --te
   assert.equal(s3.status, 0, s3.stderr);
   assert.doesNotMatch(s3.stdout, /nessun test runner/, s3.stdout);
   assert.ok(fs.readFileSync(path.join(repo, 'scripts', 'check.mjs'), 'utf8').includes('{"name":"test","argv":["node","--test"]}'));
-  const r = spawnSync(process.execPath, [path.join(repo, 'scripts', 'check.mjs')], { cwd: repo, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
-  assert.equal(r.status, 0, r.stdout);
+  // A bare `node --test` that finds no file exits 0: a red test proves the step runs the repo's tests. Without the
+  // NODE_TEST_CONTEXT of the runner around this test, which makes a nested `node --test` run nothing.
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const runCheck = () => spawnSync(process.execPath, [path.join(repo, 'scripts', 'check.mjs')], { cwd: repo, env, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const green = runCheck();
+  assert.equal(green.status, 0, green.stdout);
+  write(repo, 'plugin/tests/b.test.mjs', NODE_TEST.replace('assert.equal(1, 1)', 'assert.equal(1, 2)'));
+  const red = runCheck();
+  assert.equal(red.status, 1, red.stdout);
+  assert.match(red.stdout, /^::check:: test ROSSO/m, red.stdout);
 
   const testStep = (files) => {
     const root = tempDir(t);
