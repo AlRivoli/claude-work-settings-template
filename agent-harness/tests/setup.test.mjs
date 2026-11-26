@@ -664,7 +664,37 @@ test('setup: without a package.json test script, node:test files under node --te
   assert.equal(testStep({ 'package.json': JSON.stringify({ name: 'demo', scripts: { test: 'tape a.test.mjs' } }), 'a.test.mjs': NODE_TEST }), undefined, 'the repo\'s own test script decides');
 });
 
-test('setup: on Windows a simple script runs from its bin\'s JS file without a shell, and a changed script is red without running',{ skip: !WIN && 'the managers start without a shell here' }, (t) => {
+// Field test: the empty check written before the repo had tests stayed empty on every S3 run; only deleting it helped.
+test('setup: S3 generates again a check with no steps, with the same protection as the first time; a person\'s steps stay', (t) => {
+  const repo = project(t, { 'README.md': '# demo\n' });
+  for (const n of [2, 3]) {
+    assert.equal(apply(repo, n, ...(n === 2 ? ['--profile', 'node-ts', '--ci', 'github'] : [])).status, 0);
+    assert.equal(commit(repo, n).status, 0);
+  }
+  const checkFile = path.join(repo, 'scripts', 'check.mjs');
+  assert.match(fs.readFileSync(checkFile, 'utf8'), /\/\* @steps \*\/ \[\n\n\];/, 'no step yet');
+  // harness.json, written without a package.json, does not protect .npmrc: the test script stays out.
+  write(repo, 'package.json', JSON.stringify({ name: 'demo', scripts: { test: 'node --test tests/' } }));
+  write(repo, 'tests/a.test.mjs', NODE_TEST);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'tests');
+  const again = apply(repo, 3);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /^~ aggiornato {2}scripts\/check\.mjs$/m, again.stdout);
+  assert.match(again.stdout, /\.npmrc/, 'the note says why the repo\'s script stays out');
+  const text = fs.readFileSync(checkFile, 'utf8');
+  // No repo script runs without the manager's configuration protected: the generic step only.
+  assert.ok(text.includes('/* @steps */ [\n  {"name":"test","argv":["node","--test"]},\n];'), text);
+  assert.equal(commit(repo, 3).status, 0);
+  assert.equal(spawnSync(process.execPath, [checkFile], { cwd: repo, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] }).status, 0);
+  assert.match(apply(repo, 3).stdout, /nessuna modifica/);
+  // A list a person wrote is never replaced.
+  fs.writeFileSync(checkFile, text.replace('{"name":"test","argv":["node","--test"]}', '{"name":"unit","argv":["node","--test","tests/"]}'));
+  git(repo, 'commit', '-q', '-am', 'own steps');
+  assert.match(apply(repo, 3).stdout, /nessuna modifica/);
+});
+
+test('setup: on Windows a simple script runs from its bin\'s JS file without a shell, and a changed script is red without running', { skip: !WIN && 'the managers start without a shell here' }, (t) => {
   const pkg = (scripts) => `${JSON.stringify({ name: 'demo', scripts, devDependencies: { fakebin: '1' } }, null, 2)}\n`;
   const scripts = { test: 'fakebin run --flag', lint: 'fakebin lint && fakebin fmt' };
   const repo = project(t, {

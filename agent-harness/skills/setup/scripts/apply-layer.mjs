@@ -743,12 +743,14 @@ function plan(layer, ctx) {
       return [keep('.claude/harness.json', () => `${JSON.stringify(buildConfig(ctx.facts, chooseProfiles(ctx.facts, ctx.profile), chooseCi(ctx.facts, ctx.ci)), null, 2)}\n`), LIB];
     case 3: {
       const config = needConfig(ctx);
+      // The steps from the repo as it is now; the repo's scripts only with the manager's configuration protected.
+      const generate = () => {
+        const { steps, notes } = buildSteps(ctx.facts, config.profiles, protectsManagerConfig(config));
+        ctx.notes.push(...notes.map((n) => `check: ${n}`));
+        return checkFile(config, steps);
+      };
       const files = [edit(config.check.file, (text) => {
-        if (text === null) {
-          const { steps, notes } = buildSteps(ctx.facts, config.profiles, protectsManagerConfig(config));
-          ctx.notes.push(...notes.map((n) => `check: ${n}`));
-          return checkFile(config, steps);
-        }
+        if (text === null) return generate();
         // A check this layer generated: the plugin's template with its own steps, and the scripts of its
         // `<manager> run` steps recorded again from package.json, which a person has committed (the tree is clean).
         const generated = checkSteps(config.check.file, text);
@@ -757,6 +759,8 @@ function plan(layer, ctx) {
           ctx.notes.push(`${generated.problem}: non lo rigenero, lo rivede una persona`);
           return text;
         }
+        // No step is always red and holds nothing a person chose: generated again, as the first time.
+        if (generated.steps.length === 0) return generate();
         // Recording again needs the same protection as generating: a repo script's tool can start the manager, which
         // reads .npmrc (node-options, script-shell). A harness.json from an older version, or one a person changed,
         // may lack the rule; the launcher list alone cannot stand in for it.
