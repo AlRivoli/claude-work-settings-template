@@ -25,3 +25,4 @@ La scala: alla prima occorrenza di una causa basta la riga (`layer: nessuno`). A
 
 - 2026-11-20 · un messaggio di commit impreciso non si è potuto correggere con `--amend` · causa: l'hook delle regole nega la riscrittura dei commit; la correzione va in un commit nuovo che la dichiara nel body · layer: nessuno
 - 2026-11-20 · un commit è partito con un test rosso perché era concatenato con `&&` a un grep sull'output dei test · causa: il grep riesce anche quando i test falliscono, quindi non fa da barriera; si committa solo dopo aver letto `fail 0` · layer: nessuno
+- 2026-11-26 · lo strumento Edit ha trasformato le sequenze `\uXXXX` del testo nuovo in caratteri veri, e un BOM letterale stava per tornare nel codice del plugin (B10) · causa: l'Edit decodifica gli escape Unicode in `new_string`; per quei caratteri si scrive il file con uno script che li compone (`chr(92)`) · layer: check (test strutturale sugli spazi irregolari)
