@@ -656,11 +656,7 @@ test('setup: without a package.json test script, node:test files under node --te
   assert.equal(red.status, 1, red.stdout);
   assert.match(red.stdout, /^::check:: test ROSSO/m, red.stdout);
 
-  const testStep = (files) => {
-    const root = tempDir(t);
-    for (const [rel, content] of Object.entries(files)) write(root, rel, content);
-    return buildSteps(repoFacts(root), ['node-ts']).steps.find((s) => s.name === 'test')?.argv.join(' ');
-  };
+  const testStep = (files) => buildSteps(repoFacts(project(t, files)), ['node-ts']).steps.find((s) => s.name === 'test')?.argv.join(' ');
   for (const rel of ['a.test.js', 'src/b-test.cjs', 'c_test.mjs', 'test-d.mjs', 'pkg/test.js', 'test/helpers/e.mjs']) {
     assert.equal(testStep({ [rel]: NODE_TEST }), 'node --test', rel);
   }
@@ -669,6 +665,11 @@ test('setup: without a package.json test script, node:test files under node --te
     ['node_modules/x/a.test.mjs', NODE_TEST], ['.hidden/a.test.mjs', NODE_TEST]]) {
     assert.equal(testStep({ [rel]: content }), undefined, rel);
   }
+  // Security review LOW-MEDIUM-1: only tracked files count. An ignored one is not in a clone or in CI, where a bare
+  // `node --test` would find nothing and exit 0.
+  assert.equal(testStep({ '.gitignore': 'local/\n', 'local/a.test.mjs': NODE_TEST }), undefined, 'a file git ignores');
+  assert.equal(testStep({ 'a.test.mjs': NODE_TEST }), 'node --test', 'a tracked file');
+  assert.equal(buildSteps(repoFacts(tempDir(t)), ['node-ts']).steps.find((s) => s.name === 'test'), undefined, 'no git repository, no tracked file');
   assert.equal(testStep({ 'package.json': JSON.stringify({ name: 'demo', scripts: { test: 'echo "Error: no test specified" && exit 1' } }), 'a.test.mjs': NODE_TEST }), 'node --test', 'npm init\'s placeholder is no test script');
   assert.equal(testStep({ 'package.json': JSON.stringify({ name: 'demo', scripts: { test: 'tape a.test.mjs' } }), 'a.test.mjs': NODE_TEST }), undefined, 'the repo\'s own test script decides');
 });

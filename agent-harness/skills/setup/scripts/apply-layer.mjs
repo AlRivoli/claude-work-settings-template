@@ -311,38 +311,31 @@ const isManagerRun = (step) => PACKAGE_MANAGERS.includes(step.argv?.[0]) && step
 // any file under a test/ folder), JavaScript only: Node 20 does not collect TypeScript, and a step that finds no file
 // exits 0. Outside node_modules and dot folders, which node skips too.
 const NODE_TEST_NAME = /(?:^|\/)(?:[^/]+[.\-_]test|test-[^/]+|test)\.[cm]?js$|(?:^|\/)test\/(?:[^/]+\/)*[^/]+\.[cm]?js$/;
-const MAX_WALK_ENTRIES = 100_000;
 const MAX_TEST_FILE_BYTES = 1024 * 1024;
 
 /**
- * True when the repo holds a file that a bare `node --test` collects and that loads node:test. Links are not followed.
- * Time O(entries walked), bounded; space O(folders pending).
+ * True when git tracks a file that a bare `node --test` collects and that loads node:test. Only tracked files: an
+ * ignored or untracked one is not in a clone or in CI, where the step would find nothing and exit 0. A link is not
+ * read. False when git does not answer. Time O(tracked files), space O(tracked paths).
  */
 function hasNodeTests(root) {
-  const pending = [''];
-  let seen = 0;
-  while (pending.length > 0 && seen < MAX_WALK_ENTRIES) {
-    const dir = pending.pop();
-    let entries;
-    try {
-      entries = fs.readdirSync(path.join(root, ...dir.split('/')), { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      seen += 1;
-      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
-      const rel = dir ? `${dir}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) pending.push(rel);
-      else if (entry.isFile() && NODE_TEST_NAME.test(rel)) {
-        const file = path.join(root, ...rel.split('/'));
-        try {
-          if (fs.statSync(file).size <= MAX_TEST_FILE_BYTES && /['"]node:test['"]/.test(fs.readFileSync(file, 'utf8'))) return true;
-        } catch { /* unreadable: not a test file we can vouch for */ }
-      }
-    }
+  let listing;
+  try {
+    listing = git(root, ['ls-files', '-z']);
+  } catch {
+    return false; // no git: nothing tracked to vouch for
   }
-  return false;
+  if (listing.status !== 0) return false;
+  return listing.stdout.split('\0').some((rel) => {
+    if (!NODE_TEST_NAME.test(rel) || rel.split('/').some((part) => part.startsWith('.') || part === 'node_modules')) return false;
+    try {
+      const file = path.join(root, ...rel.split('/'));
+      const stat = fs.lstatSync(file);
+      return stat.isFile() && stat.size <= MAX_TEST_FILE_BYTES && /['"]node:test['"]/.test(fs.readFileSync(file, 'utf8'));
+    } catch {
+      return false; // not on disk
+    }
+  });
 }
 
 /**
