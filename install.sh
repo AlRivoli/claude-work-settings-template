@@ -7,7 +7,7 @@
 #
 # Usage:
 #   ./install.sh
-#   ./install.sh AlRivoli/claude-work-settings-template#v0.1.0
+#   ./install.sh AlRivoli/claude-work-settings-template#v0.2.0
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

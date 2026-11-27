@@ -16,6 +16,7 @@ Use it as it is, or keep a personal fork that pulls updates from here (see below
 | `backend-fastify` | per project | Node.js + Fastify + Zod + TypeORM: `secure-endpoint`, `typeorm-migration`, project templates |
 | `frontend-vue` | per project | Vue 3: `vue-component`, `design-director`, project templates |
 | `nuxt` | per project | Nuxt 3/4: `nuxt-server-route`, `nuxt-data-fetching`, project templates |
+| `agent-harness` | trusted project repos, started by hand | `audit` (AI-readiness report), `setup` (layers S1-S11: AGENTS.md, single check, hooks, guardrails, CI), `verify`, `learn`: see [agent-harness/README.md](agent-harness/README.md) |
 | third-party | your choice | `superpowers`, `owasp-security`, `ponytail`, `impeccable`, `design-taste-frontend`: see [THIRD-PARTY.md](THIRD-PARTY.md) |
 
 The skills are written in Italian; agents and templates are in English.
@@ -29,7 +30,7 @@ otherwise they say the skill is missing and carry on.
 Requires the Claude Code CLI.
 
 ```sh
-claude plugin marketplace add AlRivoli/claude-work-settings-template#v0.1.0 --scope user
+claude plugin marketplace add AlRivoli/claude-work-settings-template#v0.2.0 --scope user
 claude plugin install globale@work-settings --scope user
 ```
 
@@ -41,11 +42,11 @@ Each script prints every command before running it and never overwrites an exist
 `~/.claude/CLAUDE.md`. Pass a GitHub source to use it instead of the local folder:
 
 ```sh
-./install.sh AlRivoli/claude-work-settings-template#v0.1.0
+./install.sh AlRivoli/claude-work-settings-template#v0.2.0
 ```
 
 ```powershell
-.\install.ps1 -Source AlRivoli/claude-work-settings-template#v0.1.0
+.\install.ps1 -Source AlRivoli/claude-work-settings-template#v0.2.0
 ```
 
 Stack plugins go in the project that uses them, from the project folder:
@@ -94,7 +95,7 @@ uninstalls its plugins; if it does, install them again after the `add`.
 
 ```sh
 claude plugin marketplace remove work-settings
-claude plugin marketplace add AlRivoli/claude-work-settings-template#v0.2.0 --scope user
+claude plugin marketplace add AlRivoli/claude-work-settings-template#<new-tag> --scope user
 claude plugin update globale@work-settings
 ```
 
@@ -122,7 +123,7 @@ Resolve conflicts in favour of your own customisations, test, then merge the bra
   marketplace, which the `frontend-vue` and `nuxt` project templates enable unpinned (see
   [THIRD-PARTY.md](THIRD-PARTY.md)). `claude plugin marketplace update` does not move a pinned `sha`: a new commit needs a
   new vetting and a new release of this template.
-- This template is added by tag (`#v0.1.0`). A tag can be moved by the repository owner, so you
+- This template is added by tag (`#v0.2.0`). A tag can be moved by the repository owner, so you
   trust the owner not to. If you don't want to, fork it and add your fork, or pin a commit you
   have reviewed.
 - Hooks run with your permissions. The only hook in our plugins is `skill-install-guard` (Node.js):
@@ -131,8 +132,18 @@ Resolve conflicts in favour of your own customisations, test, then merge the bra
 
 ## Harness
 
-A plugin that prepares a repository for agents (AGENTS.md, a single check command, hooks,
-guardrails, CI) is coming as `agent-harness`.
+`agent-harness` prepares a repository for agents: an AI-readiness audit, then layers S1-S11
+(AGENTS.md, a single check command, protection hooks, a Stop check, guardrails, CI pinned by SHA,
+an adversarial reviewer, a learning loop), and `verify` to prove the hooks stop a real mistake.
+
+```sh
+claude plugin install agent-harness@work-settings --scope user
+```
+
+Then, in the repo, `/agent-harness:audit`, `/agent-harness:setup`, `/agent-harness:verify`, and
+`/agent-harness:audit` again. Use it only on repositories you trust: audit, setup and verify run the
+repository's own scripts and tests. Its limits are listed in
+[agent-harness/README.md](agent-harness/README.md).
 
 ## Licence
 
