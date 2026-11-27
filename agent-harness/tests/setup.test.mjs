@@ -713,7 +713,7 @@ test('check.mjs: NODE_TEST_CONTEXT never reaches a step; a NODE_OPTIONS that ste
   write(repo, 'a.test.mjs', NODE_TEST);
   assert.equal(run({}).status, 0, 'a passing test makes it green');
   assert.equal(run({ NODE_OPTIONS: '--max-old-space-size=512' }).status, 0, 'other options still run');
-  for (const options of ['--test-skip-pattern=fail', '--test-only', '--require ./pre.cjs', '-r ./pre.cjs', '--import=./pre.cjs', '--max-old-space-size=512 --experimental-loader ./pre.cjs']) {
+  for (const options of ['--test-skip-pattern=fail', '--test-only', '--require ./pre.cjs', '-r ./pre.cjs', '--import=./pre.cjs', '--max-old-space-size=512 --experimental-loader ./pre.cjs', '--test_only', '"--require" ./pre.cjs', '--experimental_loader ./pre.cjs']) {
     const r = run({ NODE_OPTIONS: options });
     assert.equal(r.status, 1, `${options}: ${r.stdout}`);
     assert.match(r.stdout, /^::check:: test ROSSO \(NODE_OPTIONS contiene --?[\w-]+[^\n]*toglila/m, `${options}: ${r.stdout}`);

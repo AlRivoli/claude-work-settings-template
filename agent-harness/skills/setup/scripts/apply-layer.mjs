@@ -329,6 +329,9 @@ function nodeTestFiles(root) {
   } catch {
     return found; // no git: nothing tracked to vouch for
   }
+  // A listing cut short (output over maxBuffer, timeout) fails closed and says why: read as empty it would print
+  // 'no test runner' and leave the check without tests. A folder that is not a repo has nothing tracked.
+  if (listing.error) throw new Refusal(`git ls-files non risponde (${listing.error.code ?? 'errore'}): non so quali test sono tracciati. Rilancia lo strato 3.`);
   if (listing.status !== 0) return found;
   for (const rel of listing.stdout.split('\0')) {
     if (!NODE_TEST_NAME.test(rel) || rel.split('/').some((part) => part.startsWith('.') || part === 'node_modules')) continue;
@@ -878,7 +881,7 @@ function plan(layer, ctx) {
 function git(repo, args) {
   const program = resolveProgram('git', repo);
   if (!program) throw new Refusal('git non è nel PATH.');
-  return spawnSync(program.command, ['-c', 'core.quotepath=off', ...args], { cwd: repo, encoding: 'utf8', shell: false, timeout: 60_000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  return spawnSync(program.command, ['-c', 'core.quotepath=off', ...args], { cwd: repo, encoding: 'utf8', shell: false, timeout: 60_000, maxBuffer: 256 * 1024 * 1024, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 const AUDIT_OUTPUTS = ['AI-READINESS.md', '.claude/harness-status.json'];

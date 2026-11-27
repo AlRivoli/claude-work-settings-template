@@ -32,7 +32,9 @@ delete process.env.NODE_TEST_CONTEXT;
 // NODE_OPTIONS reaches every node a step starts: a preload (-r, --require, --import, a loader), an env file or the test
 // runner's own options can make a red step exit 0. It is not dropped as a whole, as it has honest uses (memory,
 // certificates, a proxy): with one of these, every step but the Python ones, which node does not run, is red unstarted.
-const steering = String(process.env.NODE_OPTIONS ?? '')
+// Node drops double quotes and reads _ as - in option names: the same here, so "--require" and --test_only count.
+// A defence in depth, not a boundary: a preload in NODE_OPTIONS also runs in this process, before this line.
+const steering = String(process.env.NODE_OPTIONS ?? '').replace(/"/g, '').replace(/_/g, '-')
   .match(/(?:^|\s)(-r|--require|--import|--(?:experimental-)?loader|--env-file(?:-if-exists)?|--(?:experimental-)?test(?:-[\w-]+)?)(?=[\s=]|$)/)?.[1];
 const minimum = (() => {
   try {
