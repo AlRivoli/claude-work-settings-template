@@ -87,7 +87,7 @@ Oltre a quelli scritti sopra (`.gitignore` e PATH):
 ## Test
 
 ```bash
-node --test agent-harness/tests/
+node --test "agent-harness/tests/*.test.mjs"
 ```
 
 ## Provenienza

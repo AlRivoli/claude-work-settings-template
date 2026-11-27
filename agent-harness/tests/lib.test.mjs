@@ -1,5 +1,5 @@
 // Unit tests of .claude/hooks/lib.mjs: globs, config validation, program resolution, fenced output.
-// Run: node --test agent-harness/tests/
+// Run: node --test "agent-harness/tests/*.test.mjs"
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
