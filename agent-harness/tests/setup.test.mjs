@@ -688,6 +688,39 @@ test('setup: without a package.json test script, node:test files under node --te
   assert.equal(testStep({ 'package.json': JSON.stringify({ name: 'demo', scripts: { test: 'tape a.test.mjs' } }), 'a.test.mjs': NODE_TEST }), undefined, 'the repo\'s own test script decides');
 });
 
+// Security review LOW-1: each of these made `node --test` exit 0 with a failing test. The check takes NODE_TEST_CONTEXT
+// out of its steps' environment, and does not start a Node step under a NODE_OPTIONS that preloads code or steers the
+// test runner; NODE_OPTIONS with other options (memory, certificates) still runs.
+test('check.mjs: NODE_TEST_CONTEXT never reaches a step; a NODE_OPTIONS that steers node keeps the Node steps red without running', (t) => {
+  const repo = tempDir(t);
+  write(repo, '.claude/hooks/lib.mjs', fs.readFileSync(path.join(ASSETS, 'claude', 'hooks', 'lib.mjs'), 'utf8'));
+  write(repo, 'scripts/check.mjs', fs.readFileSync(path.join(ASSETS, 'scripts', 'check.mjs'), 'utf8').replace('/* @steps */ []', '/* @steps */ [{ "name": "test", "argv": ["node", "--test"] }]'));
+  write(repo, 'pre.cjs', "if (process.execArgv.includes('--test')) process.exit(0);\n");
+  const run = (extra) => {
+    const env = { ...process.env, ...extra };
+    delete env.NODE_TEST_CONTEXT;
+    delete env.NODE_OPTIONS;
+    Object.assign(env, extra);
+    return spawnSync(process.execPath, [path.join(repo, 'scripts', 'check.mjs')], { cwd: repo, env, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  };
+  write(repo, 'a.test.mjs', NODE_TEST.replace('assert.equal(1, 1)', 'assert.equal(1, 2)'));
+  assert.equal(run({}).status, 1, 'the failing test makes the check red');
+  for (const extra of [{ NODE_TEST_CONTEXT: 'x' }, { NODE_TEST_CONTEXT: 'child-v8' }]) {
+    const r = run(extra);
+    assert.equal(r.status, 1, `${JSON.stringify(extra)}: ${r.stdout}`);
+    assert.match(r.stdout, /^::check:: test ROSSO \(exit 1\)/m);
+  }
+  write(repo, 'a.test.mjs', NODE_TEST);
+  assert.equal(run({}).status, 0, 'a passing test makes it green');
+  assert.equal(run({ NODE_OPTIONS: '--max-old-space-size=512' }).status, 0, 'other options still run');
+  for (const options of ['--test-skip-pattern=fail', '--test-only', '--require ./pre.cjs', '-r ./pre.cjs', '--import=./pre.cjs', '--max-old-space-size=512 --experimental-loader ./pre.cjs']) {
+    const r = run({ NODE_OPTIONS: options });
+    assert.equal(r.status, 1, `${options}: ${r.stdout}`);
+    assert.match(r.stdout, /^::check:: test ROSSO \(NODE_OPTIONS contiene --?[\w-]+[^\n]*toglila/m, `${options}: ${r.stdout}`);
+    assert.doesNotMatch(r.stdout, /# tests|ℹ tests|tests 1/, `${options}: the step ran`);
+  }
+});
+
 // Field test: the empty check written before the repo had tests stayed empty on every S3 run; only deleting it helped.
 test('setup: S3 generates again a check with no steps, with the same protection as the first time; a person\'s steps stay', (t) => {
   const repo = project(t, { 'README.md': '# demo\n' });

@@ -25,6 +25,15 @@ const TIMEOUT_MS = 10 * 60_000;
 const MAX_REPORT_BYTES = 64 * 1024 * 1024;
 
 const allowed = new Set(STEPS.map((step) => step.argv[0]));
+
+// A `node --test` parent hands NODE_TEST_CONTEXT to its children: under it a nested `node --test` runs nothing and
+// exits 0. The steps inherit this environment, so it goes.
+delete process.env.NODE_TEST_CONTEXT;
+// NODE_OPTIONS reaches every node a step starts: a preload (-r, --require, --import, a loader), an env file or the test
+// runner's own options can make a red step exit 0. It is not dropped as a whole, as it has honest uses (memory,
+// certificates, a proxy): with one of these, every step but the Python ones, which node does not run, is red unstarted.
+const steering = String(process.env.NODE_OPTIONS ?? '')
+  .match(/(?:^|\s)(-r|--require|--import|--(?:experimental-)?loader|--env-file(?:-if-exists)?|--(?:experimental-)?test(?:-[\w-]+)?)(?=[\s=]|$)/)?.[1];
 const minimum = (() => {
   try {
     return loadConfig(ROOT).check.minTests;
@@ -99,7 +108,9 @@ const failed = [];
 for (const step of STEPS) {
   const viaModule = step.argv[1] === '-m';
   // Decided before the step starts: a changed script never runs.
-  const blocked = viaModule ? shadowed(step.argv) : scriptChanged(step);
+  const blocked = viaModule ? shadowed(step.argv)
+    : steering ? `NODE_OPTIONS contiene ${steering}, che cambia cosa esegue node o come riporta i test: toglila dall'ambiente e rilancia il check`
+      : scriptChanged(step);
   let why = blocked;
   let output = '';
   if (!blocked) {
