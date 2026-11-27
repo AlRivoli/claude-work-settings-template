@@ -1,0 +1,52 @@
+# agent-harness S9: the single check before every merge, and the weakening gate against the target branch.
+# Images are pinned by digest and updated by hand: keep the "pinned:" date next to each pin, verify warns after
+# 90 days. No secrets in these jobs. Protected file: only a human changes it.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+variables:
+  GIT_DEPTH: "0"
+
+check:
+  # {{IMAGE_NOTE}}
+  image: {{IMAGE}}
+  timeout: 30m
+  script:
+{{INSTALL}}
+    - {{CHECK}}
+
+weakening:
+  # node 22 on Debian bookworm, with git · pinned: 2026-11-14
+  image: node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  # A changed pyproject.toml is compared with Python's tomllib (3.11 or later). python3 3.11 is in this image:
+  # node:22-bookworm is FROM buildpack-deps:bookworm, built on bookworm-scm, which installs mercurial, and mercurial
+  # depends on python3 (>= 3.11, << 3.12). Verified on 2026-11-18 from nodejs/docker-node 22/bookworm/Dockerfile,
+  # docker-library/buildpack-deps debian/bookworm/scm/Dockerfile and packages.debian.org/bookworm/mercurial. If an
+  # image update drops it, the scan reports every pyproject.toml change as not verifiable and the job fails closed.
+  script:
+    - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - node .claude/hooks/weakening.mjs --base FETCH_HEAD
+
+# Protected files changed by the merge request, judged by the scripts and rules of the target branch, in a job where
+# no code of the merge request runs. It is informative, not a gate: this job is defined by the .gitlab-ci.yml of the
+# merge request itself, which can change it. The gate is .gitlab/CODEOWNERS with code owner approval (Premium and
+# up); on GitLab Free there is no enforced gate, only the review of a person.
+protected-files:
+  # node 22 on Debian bookworm, with git · pinned: 2026-11-14
+  image: node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  # Exit 1 (a protected file changed, a person must approve) is a warning, so the pipeline can still succeed once
+  # approved; exit 2 (the change cannot be judged) and any other failure stay red.
+  allow_failure:
+    exit_codes: [1]
+  script:
+    - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - BASE_SHA="$(git rev-parse FETCH_HEAD)"
+    - git worktree add --detach /tmp/harness-base "$BASE_SHA"
+    - if [ ! -f /tmp/harness-base/.claude/hooks/weakening.mjs ]; then echo "The target branch has no harness yet - nothing to compare against."; exit 0; fi
+    - node /tmp/harness-base/.claude/hooks/weakening.mjs --protected "$BASE_SHA" "$CI_COMMIT_SHA"

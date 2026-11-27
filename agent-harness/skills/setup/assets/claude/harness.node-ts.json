@@ -1,0 +1,24 @@
+{
+  "$comment": "agent-harness, profilo Node/TypeScript. Setup tiene solo i fileChecks degli strumenti che il repo dichiara. File protetto: lo cambia solo un umano.",
+  "version": 1,
+  "profiles": ["node-ts"],
+  "ci": [],
+  "check": { "argv": ["node", "scripts/check.mjs"], "file": "scripts/check.mjs" },
+  "fileChecks": [
+    { "name": "format", "extensions": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".json", ".css", ".scss"], "fix": ["prettier", "--write", "{file}"] },
+    { "name": "lint", "extensions": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue"], "fix": ["eslint", "--fix", "{file}"], "check": ["eslint", "{file}"] },
+    { "name": "biome", "extensions": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json", ".css"], "fix": ["biome", "check", "--write", "{file}"], "check": ["biome", "check", "{file}"] }
+  ],
+  "protected": [
+    { "glob": "**/{package-lock.json,npm-shrinkwrap.json,pnpm-lock.yaml,yarn.lock,bun.lock,bun.lockb}", "reason": "Il lockfile lo genera il gestore di pacchetti dal manifest. Per cambiare una dipendenza usa il suo comando (npm install, uninstall o update, o l'equivalente di pnpm, yarn o bun) e lascia che riscriva lui questo file." },
+    { "glob": "**/{eslint.config.*,.eslintrc,.eslintrc.*,biome.json,biome.jsonc,.prettierrc,.prettierrc.*,prettier.config.*,.prettierignore,.eslintignore}", "reason": "Questa configurazione decide cosa il check pretende dal codice: adegua il codice. Una modifica che vorresti alla regola va nella risposta finale come proposta, e la applica la persona." },
+    { "glob": "**/{tsconfig.json,tsconfig.*.json,jsconfig.json}", "reason": "Qui si decide quanto è severo il controllo dei tipi: correggi i tipi nel codice. Un cambio di severità che vorresti va nella risposta finale come proposta, e lo applica la persona." },
+    { "glob": "**/{vitest.config.*,vitest.workspace.*,jest.config.*,playwright.config.*,knip.json,knip.jsonc,knip.config.*,.dependency-cruiser.*,.mocharc*}", "reason": "Questi file scelgono quali test girano e quali soglie valgono (copertura, codice morto, regole sulle dipendenze). Aggiungi o correggi i test invece di cambiarli." },
+    { "glob": "**/{migrations,drizzle,prisma/migrations}/**", "onlyIfCommitted": true, "reason": "Le migration già committate in questo repo sono storia che non si riscrive. Per cambiare lo schema aggiungi un file di migration nuovo." },
+    { "glob": "{.nvmrc,.node-version}", "reason": "Sceglie la versione di Node con cui girano il check e la CI. Se il compito richiede un'altra versione, scrivilo nella risposta finale e lascia decidere all'umano." },
+    { "glob": "**/{lefthook,.lefthook,lefthook-local,.lefthook-local}.{yml,yaml,json,toml}", "reason": "È la configurazione degli hook git di lefthook, un controllo prima del commit: correggi il codice. Una modifica che vorresti va nella risposta finale come proposta, e la applica la persona." },
+    { "glob": "**/vite.config.*", "reason": "Oltre alla build contiene il blocco test di Vitest, cioè quali test girano e con quali soglie. Correggi il codice o i test. Se il compito richiede un cambio di build, scrivi nella risposta finale la modifica esatta e lascia decidere all'umano." }
+  ],
+  "stop": { "maxAttempts": 3, "allowUnattendedSkip": false },
+  "output": { "maxLines": 40, "maxBytes": 4096 }
+}

@@ -1,0 +1,7 @@
+# agent-harness: the files that decide whether the work is done. A change to any of them needs the review of a
+# person named here. Replace @OWNER with a user or a team before the first merge.
+# It takes effect only with branch protection that requires a code owner review (GitHub) or code owner approval
+# (GitLab): the plugin cannot turn that on. Patterns here are case-sensitive, so ".CLAUDE/hooks/x" would slip past
+# them and land on .claude/hooks/x on Windows or macOS: the weakening gate of the check job refuses such a path.
+# Generated from the protected files of .claude/harness.json; keep the two in step. Protected file.
+{{RULES}}
