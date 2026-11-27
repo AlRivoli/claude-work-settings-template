@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { canonical, globMatch, protectionRules, resolveProgram, validateConfig } from '../skills/setup/assets/claude/hooks/lib.mjs';
-import { LAYERS, buildSteps, declaredBin, denyRules, isSecretPath, mergeSettings, repoFacts, SETTINGS_FRAGMENTS, simpleScript } from '../skills/setup/scripts/apply-layer.mjs';
+import { LAYERS, MANAGER_CONFIG_RULE, buildSteps, declaredBin, denyRules, isSecretPath, mergeSettings, repoFacts, SETTINGS_FRAGMENTS, simpleScript } from '../skills/setup/scripts/apply-layer.mjs';
 import { scanDiff } from '../skills/setup/assets/claude/hooks/weakening.mjs';
 import { APPLY_LAYER, ASSETS, PLUGIN, WIN, git, tempDir, write } from './helpers.mjs';
 
@@ -743,12 +743,43 @@ test('setup: S3 generates again a check with no steps, with the same protection 
   // No repo script runs without the manager's configuration protected: the generic step only.
   assert.ok(text.includes('/* @steps */ [\n  {"name":"test","argv":["node","--test"]},\n];'), text);
   assert.equal(commit(repo, 3).status, 0);
-  assert.equal(spawnSync(process.execPath, [checkFile], { cwd: repo, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] }).status, 0);
+  // Security review LOW-2: without the runner's NODE_TEST_CONTEXT, and with a red test, so that green means tests ran.
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const runCheck = () => spawnSync(process.execPath, [checkFile], { cwd: repo, env, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(runCheck().status, 0);
+  write(repo, 'tests/b.test.mjs', NODE_TEST.replace('assert.equal(1, 1)', 'assert.equal(1, 2)'));
+  assert.equal(runCheck().status, 1);
+  fs.rmSync(path.join(repo, 'tests', 'b.test.mjs'));
   assert.match(apply(repo, 3).stdout, /nessuna modifica/);
   // A list a person wrote is never replaced.
   fs.writeFileSync(checkFile, text.replace('{"name":"test","argv":["node","--test"]}', '{"name":"unit","argv":["node","--test","tests/*.test.mjs"]}'));
   git(repo, 'commit', '-q', '-am', 'own steps');
   assert.match(apply(repo, 3).stdout, /nessuna modifica/);
+
+  // With the manager's configuration protected (a person added the rule), the empty check gets the repo's script.
+  const own = project(t, { 'README.md': '# demo\n' });
+  for (const n of [2, 3]) {
+    assert.equal(apply(own, n, ...(n === 2 ? ['--profile', 'node-ts', '--ci', 'github'] : [])).status, 0);
+    assert.equal(commit(own, n).status, 0);
+  }
+  const harnessJson = path.join(own, '.claude', 'harness.json');
+  const config = JSON.parse(fs.readFileSync(harnessJson, 'utf8'));
+  config.protected.push(MANAGER_CONFIG_RULE);
+  fs.writeFileSync(harnessJson, `${JSON.stringify(config, null, 2)}\n`);
+  write(own, '.gitignore', 'node_modules/\n');
+  // npm as a package of the repo: it starts without a shell on every platform.
+  write(own, 'node_modules/npm/package.json', JSON.stringify({ name: 'npm', bin: { npm: 'bin/npm-cli.js' } }));
+  write(own, 'node_modules/npm/bin/npm-cli.js', '');
+  write(own, 'package.json', JSON.stringify({ name: 'demo', scripts: { test: 'node --test' } }));
+  write(own, 'tests/a.test.mjs', NODE_TEST);
+  git(own, 'add', '-A');
+  git(own, 'commit', '-q', '-m', 'protect .npmrc, add tests');
+  const regenerated = apply(own, 3);
+  assert.equal(regenerated.status, 0, regenerated.stderr);
+  assert.match(regenerated.stdout, /^~ aggiornato {2}scripts\/check\.mjs$/m, regenerated.stdout);
+  assert.ok(fs.readFileSync(path.join(own, 'scripts', 'check.mjs'), 'utf8')
+    .includes('/* @steps */ [\n  {"name":"test","argv":["npm","run","test"],"scripts":{"pretest":null,"test":"node --test","posttest":null}},\n];'));
 });
 
 test('setup: on Windows a simple script runs from its bin\'s JS file without a shell, and a changed script is red without running', { skip: !WIN && 'the managers start without a shell here' }, (t) => {
