@@ -396,6 +396,35 @@ test('setup: the check runs the repo\'s own scripts through its package manager,
   }
 });
 
+// Field test v0.2.1: a pnpm monorepo whose root tsconfig.json only references packages/shared and apps/backend, which
+// references packages/shared in turn. `tsc -b --noEmit` gives every project noEmit, and a project another one
+// references may not disable emit (TS6310): the step was red on every run. `tsc -b` writes outputs and .tsbuildinfo
+// into the tree, and `tsc -p apps/backend --noEmit` needs those outputs. No step then, and a note that says why.
+test('setup: a references-only tsconfig whose referenced projects reference others gets no always-red types step', (t) => {
+  const monorepo = (backendTsconfig) => {
+    const root = tempDir(t);
+    write(root, 'package.json', JSON.stringify({ name: 'demo', devDependencies: { typescript: '5' } }));
+    write(root, 'tsconfig.json', JSON.stringify({ files: [], references: [{ path: 'packages/shared' }, { path: './apps/backend/tsconfig.json' }] }));
+    write(root, 'packages/shared/tsconfig.json', JSON.stringify({ compilerOptions: { composite: true, outDir: 'dist' } }));
+    write(root, 'apps/backend/tsconfig.json', backendTsconfig);
+    return root;
+  };
+  const types = (root) => buildSteps(repoFacts(root), ['node-ts']);
+
+  // JSONC, as tsconfig files often are: comments and a trailing comma.
+  const nested = types(monorepo('{\n  // the API\n  "compilerOptions": { "outDir": "dist", },\n  "references": [{ "path": "../../packages/shared" }],\n}\n'));
+  assert.ok(!nested.steps.some((s) => s.name === 'types'), JSON.stringify(nested.steps));
+  const note = nested.notes.find((n) => /TS6310/.test(n));
+  assert.ok(note, nested.notes.join('\n'));
+  assert.match(note, /apps\/backend\/tsconfig\.json/, 'the note names the project with references of its own');
+  assert.match(note, /typecheck/, 'the note says what a person can do');
+
+  // Referenced projects without references of their own (Vite, Nuxt): -b --noEmit checks them without writing.
+  const leaves = types(monorepo(JSON.stringify({ compilerOptions: { outDir: 'dist' }, references: [] })));
+  assert.deepEqual(leaves.steps.find((s) => s.name === 'types')?.argv, ['tsc', '-b', '--noEmit']);
+  assert.ok(!leaves.notes.some((n) => /TS6310/.test(n)), leaves.notes.join('\n'));
+});
+
 // Security review H1 (B4): package.json is not protected, and `<manager> run <script>` runs whatever text the script
 // has: "test": "exit 0" kept the Stop, the pre-commit and the CI green. The check now records the text of each script
 // it runs, with the pre and post scripts around it, and a step whose text differs is red before it runs. S2 protects
