@@ -627,7 +627,9 @@ function prettierIgnore(ctx, items) {
   const check = path.join(repo, 'scripts', 'check.mjs');
   const ownCheck = fs.existsSync(check) && !textOf(check).includes('/* @steps */');
   const machine = ['.claude/harness.json', '.claude/settings.json', ...(ownCheck ? [] : ['scripts/check.mjs'])];
-  const lines = [...new Set(items.filter((i) => i.kind === 'owned' || machine.includes(i.rel)).map((i) => i.rel).filter((rel) => /\.(?:[cm]?js|json|md|ya?ml)$/.test(rel)))]
+  // A file without extension too: Prettier parses .githooks/pre-commit as JavaScript, from its node shebang.
+  const lines = [...new Set(items.filter((i) => i.kind === 'owned' || machine.includes(i.rel)).map((i) => i.rel)
+    .filter((rel) => /\.(?:[cm]?js|json|md|ya?ml)$/.test(rel) || !path.posix.basename(rel).includes('.')))]
     .map((rel) => `/${rel}`);
   if (lines.length === 0) return null;
   // Written by the audit's write-status.mjs, not by a layer, with the same JSON.stringify, and committed after an audit.

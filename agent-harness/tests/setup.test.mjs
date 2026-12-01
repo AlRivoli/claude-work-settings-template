@@ -904,7 +904,7 @@ test('setup: on Windows a simple script runs from its bin\'s JS file without a s
 // plugin's, so they cannot be reformatted. The layer that writes them puts them in .prettierignore, once.
 test('setup: with Prettier, the files the harness writes in its own format go in .prettierignore, once', (t) => {
   const repo = project(t, { ...NODE_REPO, '.prettierignore': '/*\r\n!/.claude/\r\n' });
-  for (const n of [2, 3, 4, 10]) {
+  for (const n of [2, 3, 4, 8, 10]) {
     const r = apply(repo, n);
     assert.equal(r.status, 0, `S${n}: ${r.stderr}`);
     if (n === 2) assert.match(r.stdout, /^~ aggiornato {2}\.prettierignore$/m);
@@ -916,7 +916,9 @@ test('setup: with Prettier, the files the harness writes in its own format go in
   const lines = text.split('\r\n').filter(Boolean);
   assert.deepEqual(lines.slice(0, 2), ['/*', '!/.claude/'], 'appended after the negation, so the new lines win');
   for (const rel of ['.claude/harness.json', '.claude/hooks/lib.mjs', 'scripts/check.mjs', '.claude/settings.json', '.claude/hooks/guard.mjs',
-    '.claude/commands/adversarial-review.md', '.claude/agents/adversarial-reviewer.md', '.claude/hooks/weakening.mjs', '.claude/harness-status.json']) assert.ok(lines.includes(`/${rel}`), rel);
+    '.claude/commands/adversarial-review.md', '.claude/agents/adversarial-reviewer.md', '.claude/hooks/weakening.mjs', '.claude/harness-status.json',
+    // Field test v0.2.1: no extension, but Prettier reads the node shebang and parses the git hook as JavaScript.
+    '.claude/hooks/pre-commit.mjs', '.githooks/pre-commit']) assert.ok(lines.includes(`/${rel}`), rel);
   assert.equal(new Set(lines).size, lines.length, 'no line twice');
   assert.ok(!lines.some((l) => /AGENTS|harness-log|workflows/.test(l)), 'files the repo adapts stay under Prettier');
   assert.match(apply(repo, 10).stdout, /nessuna modifica/);
