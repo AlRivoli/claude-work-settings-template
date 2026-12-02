@@ -645,11 +645,13 @@ export const withFile = (argv, rel) => argv.map((a) => (a === FILE_PLACEHOLDER ?
 // ---------------------------------------------------------------------------------------------------------------
 // Output of the repo, as it goes back to the model: data, never instructions.
 
+// eslint-disable-next-line no-control-regex -- ESC and BEL open and close the terminal sequences stripped here
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-_]/g;
-// C0 and C1 controls except tab and newline, every format character (Unicode Cf: zero-width marks, bidi controls,
-// the word joiner, the BOM, the soft hyphen, tag characters), variation selectors and the line and paragraph
-// separators: all of them can hide or reorder text without being seen.
-const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}\u2028\u2029]/gu;
+// C0 and C1 controls (Unicode Cc) except tab and newline, every format character (Unicode Cf: zero-width marks, bidi
+// controls, the word joiner, the BOM, the soft hyphen, tag characters), variation selectors and the line and paragraph
+// separators: all of them can hide or reorder text without being seen. \p{Cc}, not hex escapes: ESLint's
+// no-control-regex reports those escapes in the repo this file is copied into.
+const CONTROL = /(?![\t\n])[\p{Cc}\p{Cf}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}\u2028\u2029]/gu;
 
 export const sanitize = (text) => String(text).replace(ANSI, '').replace(/\r\n?/g, '\n').replace(CONTROL, '');
 

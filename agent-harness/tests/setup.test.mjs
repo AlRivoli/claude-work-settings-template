@@ -1563,6 +1563,25 @@ test('structure: no code file of the plugin holds whitespace ESLint calls irregu
   }
 });
 
+// Field test v0.2.1: ESLint's no-control-regex (in eslint:recommended) reported two regexes of .claude/hooks/lib.mjs,
+// so the repo's `eslint .` went red on a harness file that verify compares with the plugin's. In the files setup copies
+// into a repo, a regex that names a control character carries the directive on the line above; a string may hold one.
+test('structure: the files setup copies into a repo name no control character in a regex without telling ESLint', () => {
+  const hooks = path.join(ASSETS, 'claude', 'hooks');
+  const copied = [...fs.readdirSync(hooks).filter((n) => /\.[cm]?js$/.test(n)).map((n) => path.join(hooks, n)),
+    path.join(ASSETS, 'scripts', 'check.mjs'), path.join(ASSETS, 'githooks', 'pre-commit')];
+  // What the rule reports: \x00-\x1f, \u0000-\u001f, \u{0}-\u{1f} and raw C0 characters, never \t or \n.
+  const control = /\\x[01][0-9a-f]|\\u00[01][0-9a-f]|\\u\{0*1?[0-9a-f]\}|[\x00-\x08\x0b\x0c\x0e-\x1f]/i;
+  const strings = /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g;
+  for (const file of copied) {
+    const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+    lines.forEach((line, i) => {
+      if (!control.test(line.replace(strings, "''"))) return;
+      assert.match(lines[i - 1] ?? '', /\/\/ eslint-disable-next-line no-control-regex -- \S/, `${path.relative(PLUGIN, file)}:${i + 1} needs the directive, with its reason`);
+    });
+  }
+});
+
 test('structure: the commands the skills name exist in the plugin', () => {
   const skills = fs.readdirSync(path.join(PLUGIN, 'skills'));
   for (const file of pluginFiles().filter((f) => /\.(md|mjs)$/.test(f))) {

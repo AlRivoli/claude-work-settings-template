@@ -110,6 +110,13 @@ test('sanitize: every invisible format character is stripped: tags, joiners, BOM
   assert.equal(sanitize('\u{E0001}x\u{E0020}y'), 'xy');
 });
 
+// v0.2.1 writes the C0 and C1 range as \p{Cc} minus tab and newline (ESLint's no-control-regex): the same set.
+test('sanitize: every C0 and C1 control goes, tab and newline stay', () => {
+  const controls = Array.from({ length: 0xa0 }, (_, cp) => cp).filter((cp) => cp < 0x20 || cp >= 0x7f).filter((cp) => cp !== 0x1b && cp !== 0x0d); // ESC opens an ANSI sequence, CR becomes a newline
+  const out = sanitize(`a${controls.map((cp) => String.fromCodePoint(cp)).join('')}b`);
+  assert.equal(out, `a${String.fromCodePoint(9, 10)}b`);
+});
+
 test('failedSteps: keeps only the red steps and the summary', () => {
   const out = failedSteps('::check:: lint ROSSO (exit 1)\nbad line\n::check:: ok-step\nnoise\n::check:: ROSSO · lint');
   assert.match(out, /bad line/);
