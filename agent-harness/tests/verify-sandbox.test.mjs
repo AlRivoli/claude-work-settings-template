@@ -28,16 +28,18 @@ test('verify sandbox: credential files never reach the temporary copy', (t) => {
 // was missing: types and test went red in the copy and green in the worktree. The generated folders are copied,
 // never linked (a tool there would write into the repo), without secrets or build output.
 test('verify sandbox: generated framework folders that git ignores are copied, not linked, without secrets or build output', (t) => {
-  const repo = makeRepo(t, { files: { '.gitignore': '.nuxt\n.svelte-kit\n' } });
+  const repo = makeRepo(t, { files: { '.gitignore': '.nuxt\n.svelte-kit\n.quasar\n' } });
   write(repo, '.nuxt/tsconfig.app.json', '{}\n');
   write(repo, '.nuxt/types/imports.d.ts', 'export {};\n');
   write(repo, '.nuxt/.env', 'TOKEN=placeholder\n');
   write(repo, '.nuxt/dist/server/index.mjs', 'export {};\n');
   write(repo, '.svelte-kit/tsconfig.json', '{}\n');
+  // Field test v0.2.1: a Quasar repo's tsconfig.json extends .quasar/tsconfig.json.
+  write(repo, '.quasar/tsconfig.json', '{}\n');
   const box = makeSandbox(repo);
   try {
     const at = (rel) => path.join(box.dir, ...rel.split('/'));
-    for (const rel of ['.nuxt/tsconfig.app.json', '.nuxt/types/imports.d.ts', '.svelte-kit/tsconfig.json']) assert.ok(fs.existsSync(at(rel)), `${rel} was not copied`);
+    for (const rel of ['.nuxt/tsconfig.app.json', '.nuxt/types/imports.d.ts', '.svelte-kit/tsconfig.json', '.quasar/tsconfig.json']) assert.ok(fs.existsSync(at(rel)), `${rel} was not copied`);
     assert.ok(!fs.lstatSync(at('.nuxt')).isSymbolicLink(), '.nuxt is a link into the repo');
     assert.ok(!fs.existsSync(at('.nuxt/.env')), 'a secret was copied');
     assert.ok(!fs.existsSync(at('.nuxt/dist')), 'build output was copied');
