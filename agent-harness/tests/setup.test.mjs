@@ -1036,8 +1036,8 @@ test('setup: a repo file that git ignores is never edited nor force-staged; noth
 });
 
 test('setup: no file with a secret\'s name is ever written or staged', () => {
-  for (const rel of ['.env', 'scripts/.env.local', '.envrc', 'server.key', 'certs/a.pem', 'id_rsa', 'id_ed25519.bak', '.ENV']) assert.ok(isSecretPath(rel), rel);
-  for (const rel of ['scripts/check.mjs', '.env.example', '.claude/settings.json', '.gitignore', 'AGENTS.md', 'id_rsa.pub']) assert.ok(!isSecretPath(rel), rel);
+  for (const rel of ['.env', 'scripts/.env.local', '.envrc', 'server.key', 'certs/a.pem', 'id_rsa', 'id_ed25519.bak', '.ENV', '.dev.vars', 'workers/api/.dev.vars.production']) assert.ok(isSecretPath(rel), rel);
+  for (const rel of ['scripts/check.mjs', '.env.example', '.claude/settings.json', '.gitignore', 'AGENTS.md', 'id_rsa.pub', '.dev.vars.example', '.devcontainer.json']) assert.ok(!isSecretPath(rel), rel);
 });
 
 // Field test: a repo with no package.json got `npm install` in its CI and an npm entry in Dependabot.
@@ -1418,7 +1418,9 @@ test('settings: exactly one PreToolUse hook of the harness runs on Grep', () => 
 
 // .env.keys (dotenvx private keys) and .env.me (dotenv-vault token) unlock every encrypted .env: never drop them.
 const MUST_DENY = ['.env', '.env.local', '.env.production.local', '.env.keys', '.env.me', '.env.vault', '.env.dev', '.env.development',
-  '.env.test', '.env.ci', '.env.e2e', '.env.qa', '.env.uat', '.env.stage', '.env.staging', '.env.preprod', '.env.prod', '.env.production', 'id_ed25519', 'server.pem'];
+  '.env.test', '.env.ci', '.env.e2e', '.env.qa', '.env.uat', '.env.stage', '.env.staging', '.env.preprod', '.env.prod', '.env.production', 'id_ed25519', 'server.pem',
+  // Cloudflare wrangler's local secrets (v0.2.1).
+  '.dev.vars', '.dev.vars.local', '.dev.vars.staging', '.dev.vars.production'];
 const ruleMatches = (rule, prefix, name) => rule.startsWith(prefix) && globMatch(rule.slice(prefix.length, -1), name);
 
 test('settings: secrets are denied to Read and Edit, at the root and in subfolders; the examples stay readable', () => {
@@ -1429,7 +1431,7 @@ test('settings: secrets are denied to Read and Edit, at the root and in subfolde
       assert.ok(rules.some((r) => ruleMatches(r, `${tool}(**/`, `apps/web/${name}`.split('/').pop())), `${tool} ${name} in subfolders`);
     }
   }
-  for (const name of ['.env.example', '.env.sample', '.env.template']) {
+  for (const name of ['.env.example', '.env.sample', '.env.template', '.dev.vars.example']) {
     assert.ok(!rules.some((r) => ruleMatches(r, 'Read(./', name) || ruleMatches(r, 'Read(**/', name)), `${name} must stay readable`);
   }
   assert.ok(!rules.some((r) => /\.env\.\*\)$/.test(r)), 'a catch-all .env.* rule would hide .env.example');

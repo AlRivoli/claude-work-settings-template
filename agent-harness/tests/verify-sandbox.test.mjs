@@ -11,7 +11,7 @@ import { PLUGIN, makeRepo, tempDir, write } from './helpers.mjs';
 const VERIFY = path.join(PLUGIN, 'skills', 'verify', 'scripts', 'verify.mjs');
 
 test('verify sandbox: credential files never reach the temporary copy', (t) => {
-  const credentials = ['.npmrc', '.pypirc', '.netrc', '_netrc', '.git-credentials', '.pgpass', 'credentials.json', 'infra/prod.tfvars', 'infra/prod.tfvars.json', '.env.local', 'certs/server.key',
+  const credentials = ['.npmrc', '.pypirc', '.netrc', '_netrc', '.git-credentials', '.pgpass', 'credentials.json', 'infra/prod.tfvars', 'infra/prod.tfvars.json', '.env.local', '.dev.vars', 'workers/api/.dev.vars.production', 'certs/server.key',
     'credentials', '.aws/credentials', '.docker/config.json', 'deploy/.docker/config.json', 'kubeconfig', '.kube/config', 'ops/.kube/config', 'vpn/office.ovpn'];
   const repo = makeRepo(t, { files: Object.fromEntries(credentials.map((rel) => [rel, 'token=placeholder\n'])) });
   const box = makeSandbox(repo);

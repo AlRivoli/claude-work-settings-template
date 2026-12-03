@@ -716,8 +716,9 @@ async function probeGuard(box, config, env) {
     ], run);
     const open = [...secrets, 'Glob **/.env.bak', 'Grep .env.bak'].filter((_, i) => !denied(results[i]));
     if (open.length > 0) fail(7, `letture di .env non negate dall'hook: ${listed(open)}`);
-    const examples = await inBatches(EXAMPLES, (f) => run({ tool_name: 'Read', tool_input: { file_path: f } }));
-    const closed = EXAMPLES.filter((_, i) => !silent(examples[i]));
+    const readable = [...EXAMPLES, '.dev.vars.example'];
+    const examples = await inBatches(readable, (f) => run({ tool_name: 'Read', tool_input: { file_path: f } }));
+    const closed = readable.filter((_, i) => !silent(examples[i]));
     if (closed.length > 0) fail(7, `file di esempio negati in lettura: ${listed(closed)}`);
   }
 }

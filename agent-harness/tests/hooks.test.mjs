@@ -211,9 +211,11 @@ test('guard: never answers "allow"', (t) => {
 
 test('read guard: every .env variant is denied, the three documentation files are readable', (t) => {
   const repo = makeRepo(t, { config: null });
-  const secret = ['.env', '.env.local', 'apps/web/.env.production.local', '.env.bak', '.env.old', '.envrc', '.ENV', '.env.', '.Env.Local', '.env.example.bak'];
+  const secret = ['.env', '.env.local', 'apps/web/.env.production.local', '.env.bak', '.env.old', '.envrc', '.ENV', '.env.', '.Env.Local', '.env.example.bak',
+    // Cloudflare wrangler's local secrets (v0.2.1).
+    '.dev.vars', '.dev.vars.production', 'workers/api/.dev.vars', '.DEV.VARS', '.dev.vars.bak', '.dev.vars.example.bak'];
   for (const file of secret) assert.ok(denied(runHook(repo, 'guard.mjs', { tool_name: 'Read', tool_input: { file_path: file } })), `Read ${file} allowed`);
-  for (const file of ['.env.example', '.env.sample', '.env.template', 'apps/web/.env.example', 'src/app.ts', 'docs/environment.md']) {
+  for (const file of ['.env.example', '.env.sample', '.env.template', 'apps/web/.env.example', 'src/app.ts', 'docs/environment.md', '.dev.vars.example', '.devcontainer.json', 'dev.vars.ts']) {
     assert.ok(silent(runHook(repo, 'guard.mjs', { tool_name: 'Read', tool_input: { file_path: file } })), `Read ${file} denied`);
   }
 });
@@ -268,6 +270,10 @@ test('read guard: Grep and Glob are denied on a .env path or a pattern that name
     { tool_name: 'Grep', tool_input: { pattern: 'KEY', glob: '**/.env.local' } },
     { tool_name: 'Glob', tool_input: { pattern: '**/.env.*' } },
     { tool_name: 'Glob', tool_input: { pattern: '.env' } },
+    { tool_name: 'Grep', tool_input: { pattern: 'KEY', glob: '.dev.vars*' } },
+    { tool_name: 'Grep', tool_input: { pattern: 'KEY', glob: '*.vars' } },
+    { tool_name: 'Grep', tool_input: { pattern: 'KEY', path: 'workers/api/.dev.vars' } },
+    { tool_name: 'Glob', tool_input: { pattern: '**/.dev.vars.*' } },
     { tool_name: 'Read', tool_input: {} },
   ];
   for (const input of deniedInputs) assert.ok(denied(runHook(repo, 'guard.mjs', input)), JSON.stringify(input));
@@ -891,10 +897,10 @@ test('read guard: the Grep negations keep out every secret name and every name o
   const excluded = (name) => GREP_SECRET_EXCLUDES.some((g) => asRegExp(g.slice(1)).test(name));
   // The deny rules written by setup: a name added there and not here would come back through a Grep glob.
   const denyListed = [...ENV_SECRET_NAMES, ...KEY_NAMES].flatMap((n) => expandBraces(n)).map((n) => n.replace(/\*/g, 'x'));
-  for (const name of [...denyListed, ...denyListed.map((n) => n.toUpperCase()), '.env.bak', '.Env.prod', '.envrc', '.env-x', '.env.', '.env.e', '.env.exampl', '.env.examplex', '.env.example.bak', '.env.Sample2', '.env.templat', 'Server.Key']) {
+  for (const name of [...denyListed, ...denyListed.map((n) => n.toUpperCase()), '.env.bak', '.Env.prod', '.envrc', '.env-x', '.env.', '.env.e', '.env.exampl', '.env.examplex', '.env.example.bak', '.env.Sample2', '.env.templat', 'Server.Key', '.dev.vars', '.Dev.Vars.Prod', '.dev.varsx', '.dev.vars.', '.dev.vars.example.bak']) {
     assert.ok(excluded(name), `${name} is not excluded`);
   }
-  for (const name of ['.env.example', '.ENV.Example', '.env.sample', '.env.template', 'a.ts', 'env.ts', 'x.env', 'pem.ts', 'monkey.ts', 'keys.json', 'id_rsa_helper.ts', 'cache.key.ts', 'api.key.test.ts', 'id_rsa.pub', 'server.key.json', '.github', '.gitignore', 'git']) assert.ok(!excluded(name), `${name} is excluded`);
+  for (const name of ['.env.example', '.ENV.Example', '.env.sample', '.env.template', 'a.ts', 'env.ts', 'x.env', 'pem.ts', 'monkey.ts', 'keys.json', 'id_rsa_helper.ts', 'cache.key.ts', 'api.key.test.ts', 'id_rsa.pub', 'server.key.json', '.github', '.gitignore', 'git', '.dev.vars.example', '.devcontainer', 'dev.vars']) assert.ok(!excluded(name), `${name} is excluded`);
   for (const name of ['.git', '.GIT', '.Git']) assert.ok(excluded(name), `${name} is not excluded`);
 });
 

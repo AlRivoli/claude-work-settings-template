@@ -49,7 +49,10 @@ const WRITE_MATCHER = 'Edit|Write|MultiEdit|NotebookEdit';
 // .env variants that hold secrets, named one by one: a `.env.*` deny would also hide .env.example, because in
 // Claude Code a deny beats any allow. guard.mjs denies the variants not listed here to the read tools.
 export const ENV_SECRET_NAMES = ['.env', '.env.local', '.env.*.local', '.env.keys', '.env.me', '.env.vault', '.env.dev', '.env.development',
-  '.env.test', '.env.ci', '.env.e2e', '.env.qa', '.env.uat', '.env.stage', '.env.staging', '.env.preprod', '.env.prod', '.env.production', '.envrc'];
+  '.env.test', '.env.ci', '.env.e2e', '.env.qa', '.env.uat', '.env.stage', '.env.staging', '.env.preprod', '.env.prod', '.env.production', '.envrc',
+  // Cloudflare wrangler's local secrets, one file per environment: named one by one too, so .dev.vars.example stays readable.
+  '.dev.vars', '.dev.vars.local', '.dev.vars.dev', '.dev.vars.development', '.dev.vars.test', '.dev.vars.preview', '.dev.vars.stage',
+  '.dev.vars.staging', '.dev.vars.prod', '.dev.vars.production'];
 // Defined next to the read guard, which keeps the same names out of a Grep glob.
 export { KEY_NAMES };
 export const denyRules = () =>
