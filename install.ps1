@@ -6,7 +6,7 @@
 #
 # Usage (with your normal execution policy; this script never changes it):
 #   .\install.ps1
-#   .\install.ps1 -Source AlRivoli/claude-work-settings-template#v0.2.1
+#   .\install.ps1 -Source AlRivoli/claude-work-settings-template#v0.2.2
 param(
     [string]$Source = $PSScriptRoot
 )
