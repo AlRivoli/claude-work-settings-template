@@ -73,6 +73,12 @@ Delegate in parallel when phases are independent; chain them when one feeds the 
 
 **Code graph.** In a trusted project repo where the `graphify` CLI is installed, keep a code graph: build it when you start implementing and none exists, run `graphify update .` after you change code, and query it before exploring for a non-trivial task. Use this plugin's `graphify` skill and nothing else: code only, local only (`GRAPHIFY_BACKEND=none`), never graphify's own install or hook commands, and `graphify-out/` stays out of git. If the CLI is missing, say so once and carry on without it — never install it yourself.
 
+**Plan → second brain (optional).** Only if you keep a [second brain](https://github.com/FabriGinseng/second-brain-template) vault and this file has a `Second brain: <vault path>` line (its setup wizard offers to add it); without that line, skip this rule. When a plan with two or more tasks is approved in a project repo (superpowers:writing-plans or a plan agreed in chat), register it in the vault:
+- Each `### Task N` states `**Dipende da:** Task X, …` (or `nessuna`) and `**Stima:** <n>h|<n>g`. Write a dependency only when it is explicit (a task uses another's output or the user said so); ask when in doubt.
+- Ask the user for a deadline for the goal; "nessuna" is a valid answer.
+- Run `python3 -I "<vault>/scripts/registra-piano.py" <plan file> --tag <project> --obiettivo <slug> [--scadenza YYYY-MM-DD] --piano-rel <plan path relative to the repo>` (on Windows `py -3 -I`), where `<vault>` is the path on the `Second brain:` line.
+- Never for work projects or the vault's confidential folder. If the script exits with 2, fix the plan as its messages say and run it again; report its warnings to the user.
+
 ## Harness loop
 Every mistake you had to be corrected on is a missing layer. Close it in the same session:
 - Ask why it happened: information you did not have (feed-forward) or a check that did not show you the error (feedback).
