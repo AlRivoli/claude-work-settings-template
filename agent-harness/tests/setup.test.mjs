@@ -396,6 +396,35 @@ test('setup: the check runs the repo\'s own scripts through its package manager,
   }
 });
 
+// Field test v0.2.1: a pnpm monorepo whose root tsconfig.json only references packages/shared and apps/backend, which
+// references packages/shared in turn. `tsc -b --noEmit` gives every project noEmit, and a project another one
+// references may not disable emit (TS6310): the step was red on every run. `tsc -b` writes outputs and .tsbuildinfo
+// into the tree, and `tsc -p apps/backend --noEmit` needs those outputs. No step then, and a note that says why.
+test('setup: a references-only tsconfig whose referenced projects reference others gets no always-red types step', (t) => {
+  const monorepo = (backendTsconfig) => {
+    const root = tempDir(t);
+    write(root, 'package.json', JSON.stringify({ name: 'demo', devDependencies: { typescript: '5' } }));
+    write(root, 'tsconfig.json', JSON.stringify({ files: [], references: [{ path: 'packages/shared' }, { path: './apps/backend/tsconfig.json' }] }));
+    write(root, 'packages/shared/tsconfig.json', JSON.stringify({ compilerOptions: { composite: true, outDir: 'dist' } }));
+    write(root, 'apps/backend/tsconfig.json', backendTsconfig);
+    return root;
+  };
+  const types = (root) => buildSteps(repoFacts(root), ['node-ts']);
+
+  // JSONC, as tsconfig files often are: comments and a trailing comma.
+  const nested = types(monorepo('{\n  // the API\n  "compilerOptions": { "outDir": "dist", },\n  "references": [{ "path": "../../packages/shared" }],\n}\n'));
+  assert.ok(!nested.steps.some((s) => s.name === 'types'), JSON.stringify(nested.steps));
+  const note = nested.notes.find((n) => /TS6310/.test(n));
+  assert.ok(note, nested.notes.join('\n'));
+  assert.match(note, /apps\/backend\/tsconfig\.json/, 'the note names the project with references of its own');
+  assert.match(note, /typecheck/, 'the note says what a person can do');
+
+  // Referenced projects without references of their own (Vite, Nuxt): -b --noEmit checks them without writing.
+  const leaves = types(monorepo(JSON.stringify({ compilerOptions: { outDir: 'dist' }, references: [] })));
+  assert.deepEqual(leaves.steps.find((s) => s.name === 'types')?.argv, ['tsc', '-b', '--noEmit']);
+  assert.ok(!leaves.notes.some((n) => /TS6310/.test(n)), leaves.notes.join('\n'));
+});
+
 // Security review H1 (B4): package.json is not protected, and `<manager> run <script>` runs whatever text the script
 // has: "test": "exit 0" kept the Stop, the pre-commit and the CI green. The check now records the text of each script
 // it runs, with the pre and post scripts around it, and a step whose text differs is red before it runs. S2 protects
@@ -875,7 +904,7 @@ test('setup: on Windows a simple script runs from its bin\'s JS file without a s
 // plugin's, so they cannot be reformatted. The layer that writes them puts them in .prettierignore, once.
 test('setup: with Prettier, the files the harness writes in its own format go in .prettierignore, once', (t) => {
   const repo = project(t, { ...NODE_REPO, '.prettierignore': '/*\r\n!/.claude/\r\n' });
-  for (const n of [2, 3, 4, 10]) {
+  for (const n of [2, 3, 4, 8, 10]) {
     const r = apply(repo, n);
     assert.equal(r.status, 0, `S${n}: ${r.stderr}`);
     if (n === 2) assert.match(r.stdout, /^~ aggiornato {2}\.prettierignore$/m);
@@ -887,7 +916,9 @@ test('setup: with Prettier, the files the harness writes in its own format go in
   const lines = text.split('\r\n').filter(Boolean);
   assert.deepEqual(lines.slice(0, 2), ['/*', '!/.claude/'], 'appended after the negation, so the new lines win');
   for (const rel of ['.claude/harness.json', '.claude/hooks/lib.mjs', 'scripts/check.mjs', '.claude/settings.json', '.claude/hooks/guard.mjs',
-    '.claude/commands/adversarial-review.md', '.claude/agents/adversarial-reviewer.md', '.claude/hooks/weakening.mjs', '.claude/harness-status.json']) assert.ok(lines.includes(`/${rel}`), rel);
+    '.claude/commands/adversarial-review.md', '.claude/agents/adversarial-reviewer.md', '.claude/hooks/weakening.mjs', '.claude/harness-status.json',
+    // Field test v0.2.1: no extension, but Prettier reads the node shebang and parses the git hook as JavaScript.
+    '.claude/hooks/pre-commit.mjs', '.githooks/pre-commit']) assert.ok(lines.includes(`/${rel}`), rel);
   assert.equal(new Set(lines).size, lines.length, 'no line twice');
   assert.ok(!lines.some((l) => /AGENTS|harness-log|workflows/.test(l)), 'files the repo adapts stay under Prettier');
   assert.match(apply(repo, 10).stdout, /nessuna modifica/);
@@ -1005,8 +1036,8 @@ test('setup: a repo file that git ignores is never edited nor force-staged; noth
 });
 
 test('setup: no file with a secret\'s name is ever written or staged', () => {
-  for (const rel of ['.env', 'scripts/.env.local', '.envrc', 'server.key', 'certs/a.pem', 'id_rsa', 'id_ed25519.bak', '.ENV']) assert.ok(isSecretPath(rel), rel);
-  for (const rel of ['scripts/check.mjs', '.env.example', '.claude/settings.json', '.gitignore', 'AGENTS.md', 'id_rsa.pub']) assert.ok(!isSecretPath(rel), rel);
+  for (const rel of ['.env', 'scripts/.env.local', '.envrc', 'server.key', 'certs/a.pem', 'id_rsa', 'id_ed25519.bak', '.ENV', '.dev.vars', 'workers/api/.dev.vars.production']) assert.ok(isSecretPath(rel), rel);
+  for (const rel of ['scripts/check.mjs', '.env.example', '.claude/settings.json', '.gitignore', 'AGENTS.md', 'id_rsa.pub', '.dev.vars.example', '.devcontainer.json']) assert.ok(!isSecretPath(rel), rel);
 });
 
 // Field test: a repo with no package.json got `npm install` in its CI and an npm entry in Dependabot.
@@ -1387,7 +1418,9 @@ test('settings: exactly one PreToolUse hook of the harness runs on Grep', () => 
 
 // .env.keys (dotenvx private keys) and .env.me (dotenv-vault token) unlock every encrypted .env: never drop them.
 const MUST_DENY = ['.env', '.env.local', '.env.production.local', '.env.keys', '.env.me', '.env.vault', '.env.dev', '.env.development',
-  '.env.test', '.env.ci', '.env.e2e', '.env.qa', '.env.uat', '.env.stage', '.env.staging', '.env.preprod', '.env.prod', '.env.production', 'id_ed25519', 'server.pem'];
+  '.env.test', '.env.ci', '.env.e2e', '.env.qa', '.env.uat', '.env.stage', '.env.staging', '.env.preprod', '.env.prod', '.env.production', 'id_ed25519', 'server.pem',
+  // Cloudflare wrangler's local secrets (v0.2.1).
+  '.dev.vars', '.dev.vars.local', '.dev.vars.staging', '.dev.vars.production'];
 const ruleMatches = (rule, prefix, name) => rule.startsWith(prefix) && globMatch(rule.slice(prefix.length, -1), name);
 
 test('settings: secrets are denied to Read and Edit, at the root and in subfolders; the examples stay readable', () => {
@@ -1398,7 +1431,7 @@ test('settings: secrets are denied to Read and Edit, at the root and in subfolde
       assert.ok(rules.some((r) => ruleMatches(r, `${tool}(**/`, `apps/web/${name}`.split('/').pop())), `${tool} ${name} in subfolders`);
     }
   }
-  for (const name of ['.env.example', '.env.sample', '.env.template']) {
+  for (const name of ['.env.example', '.env.sample', '.env.template', '.dev.vars.example']) {
     assert.ok(!rules.some((r) => ruleMatches(r, 'Read(./', name) || ruleMatches(r, 'Read(**/', name)), `${name} must stay readable`);
   }
   assert.ok(!rules.some((r) => /\.env\.\*\)$/.test(r)), 'a catch-all .env.* rule would hide .env.example');
@@ -1529,6 +1562,25 @@ test('structure: no code file of the plugin holds whitespace ESLint calls irregu
   const irregular = /[\u000B\u000C\u0085\u00A0\u1680\u180E\u2000-\u200B\u2028\u2029\u202F\u205F\u3000\uFEFF]/;
   for (const file of pluginFiles().filter((f) => /\.(mjs|js|cjs|py)$/.test(f))) {
     assert.doesNotMatch(fs.readFileSync(file, 'utf8'), irregular, path.relative(PLUGIN, file));
+  }
+});
+
+// Field test v0.2.1: ESLint's no-control-regex (in eslint:recommended) reported two regexes of .claude/hooks/lib.mjs,
+// so the repo's `eslint .` went red on a harness file that verify compares with the plugin's. In the files setup copies
+// into a repo, a regex that names a control character carries the directive on the line above; a string may hold one.
+test('structure: the files setup copies into a repo name no control character in a regex without telling ESLint', () => {
+  const hooks = path.join(ASSETS, 'claude', 'hooks');
+  const copied = [...fs.readdirSync(hooks).filter((n) => /\.[cm]?js$/.test(n)).map((n) => path.join(hooks, n)),
+    path.join(ASSETS, 'scripts', 'check.mjs'), path.join(ASSETS, 'githooks', 'pre-commit')];
+  // What the rule reports: \x00-\x1f, \u0000-\u001f, \u{0}-\u{1f} and raw C0 characters, never \t or \n.
+  const control = /\\x[01][0-9a-f]|\\u00[01][0-9a-f]|\\u\{0*1?[0-9a-f]\}|[\x00-\x08\x0b\x0c\x0e-\x1f]/i;
+  const strings = /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g;
+  for (const file of copied) {
+    const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+    lines.forEach((line, i) => {
+      if (!control.test(line.replace(strings, "''"))) return;
+      assert.match(lines[i - 1] ?? '', /\/\/ eslint-disable-next-line no-control-regex -- \S/, `${path.relative(PLUGIN, file)}:${i + 1} needs the directive, with its reason`);
+    });
   }
 });
 

@@ -30,7 +30,7 @@ altrimenti dicono che manca la skill e proseguono.
 Serve la CLI di Claude Code.
 
 ```sh
-claude plugin marketplace add AlRivoli/claude-work-settings-template#v0.2.0 --scope user
+claude plugin marketplace add AlRivoli/claude-work-settings-template#v0.2.1 --scope user
 claude plugin install globale@work-settings --scope user
 ```
 
@@ -42,11 +42,11 @@ Ogni script stampa ogni comando prima di eseguirlo e non sovrascrive mai un `~/.
 esistente. Passa una sorgente GitHub per usarla al posto della cartella locale:
 
 ```sh
-./install.sh AlRivoli/claude-work-settings-template#v0.2.0
+./install.sh AlRivoli/claude-work-settings-template#v0.2.1
 ```
 
 ```powershell
-.\install.ps1 -Source AlRivoli/claude-work-settings-template#v0.2.0
+.\install.ps1 -Source AlRivoli/claude-work-settings-template#v0.2.1
 ```
 
 I plugin di stack vanno nel progetto che li usa, dalla cartella del progetto:
@@ -125,7 +125,7 @@ Risolvi i conflitti a favore delle tue personalizzazioni, prova, poi unisci il r
   marketplace ufficiale, che i modelli di progetto di `frontend-vue` e `nuxt` abilitano senza
   fissarlo (vedi [THIRD-PARTY.md](THIRD-PARTY.md)). `claude plugin marketplace update` non sposta uno `sha` fissato:
   un nuovo commit chiede un nuovo vetting e un nuovo rilascio del template.
-- Questo template si aggiunge per tag (`#v0.2.0`). Un tag può essere spostato dal proprietario
+- Questo template si aggiunge per tag (`#v0.2.1`). Un tag può essere spostato dal proprietario
   del repo, quindi ti fidi che non lo faccia. Se non vuoi, fai un fork e aggiungi quello, oppure
   fissa un commit che hai letto.
 - Gli hook girano con i tuoi permessi. L'unico hook dei nostri plugin è `skill-install-guard`

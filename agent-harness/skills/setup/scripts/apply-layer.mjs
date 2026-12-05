@@ -49,7 +49,10 @@ const WRITE_MATCHER = 'Edit|Write|MultiEdit|NotebookEdit';
 // .env variants that hold secrets, named one by one: a `.env.*` deny would also hide .env.example, because in
 // Claude Code a deny beats any allow. guard.mjs denies the variants not listed here to the read tools.
 export const ENV_SECRET_NAMES = ['.env', '.env.local', '.env.*.local', '.env.keys', '.env.me', '.env.vault', '.env.dev', '.env.development',
-  '.env.test', '.env.ci', '.env.e2e', '.env.qa', '.env.uat', '.env.stage', '.env.staging', '.env.preprod', '.env.prod', '.env.production', '.envrc'];
+  '.env.test', '.env.ci', '.env.e2e', '.env.qa', '.env.uat', '.env.stage', '.env.staging', '.env.preprod', '.env.prod', '.env.production', '.envrc',
+  // Cloudflare wrangler's local secrets, one file per environment: named one by one too, so .dev.vars.example stays readable.
+  '.dev.vars', '.dev.vars.local', '.dev.vars.dev', '.dev.vars.development', '.dev.vars.test', '.dev.vars.preview', '.dev.vars.stage',
+  '.dev.vars.staging', '.dev.vars.prod', '.dev.vars.production'];
 // Defined next to the read guard, which keeps the same names out of a Grep glob.
 export { KEY_NAMES };
 export const denyRules = () =>
@@ -346,6 +349,28 @@ function nodeTestFiles(root) {
   return found;
 }
 
+// A non-empty "references" array, read in the text: tsconfig files are often JSONC (comments, trailing commas).
+const HAS_REFERENCES = /"references"\s*:\s*\[\s*[^\]\s]/;
+
+/**
+ * The repo-relative tsconfig of the first project in `references` (a root tsconfig's) that has references of its own,
+ * or null. A reference is a tsconfig file or a folder with a tsconfig.json; one outside the repo, missing (a framework
+ * generates it: nuxt prepare) or unreadable counts as having none. "references" is not inherited through "extends".
+ * O(references) small reads.
+ */
+function referencingProject(root, references) {
+  for (const ref of references) {
+    if (typeof ref?.path !== 'string' || ref.path.includes('\0')) continue;
+    const target = path.resolve(root, ref.path);
+    const file = /\.json$/i.test(target) ? target : path.join(target, 'tsconfig.json');
+    if (!isInside(root, file)) continue;
+    try {
+      if (HAS_REFERENCES.test(fs.readFileSync(file, 'utf8'))) return path.relative(root, file).split(path.sep).join('/');
+    } catch { /* missing or unreadable: as before, -b --noEmit */ }
+  }
+  return null;
+}
+
 /**
  * The steps of the single check, from the repo's scripts and the tools it declares; `notes` lists what is missing.
  * The repo's scripts run only when `managerConfigProtected` (fail closed).
@@ -371,8 +396,16 @@ export function buildSteps(facts, profiles, managerConfigProtected = false) {
       const tsconfig = readJson(path.join(facts.root, 'tsconfig.json'));
       const solution = Array.isArray(tsconfig?.files) && tsconfig.files.length === 0 && Array.isArray(tsconfig.references) && tsconfig.references.length > 0;
       const tsc = facts.nodeDep('vue-tsc') ? 'vue-tsc' : 'tsc';
-      steps.push({ name: 'types', argv: solution ? [tsc, '-b', '--noEmit'] : [tsc, '--noEmit'] });
-      if (solution) notes.push(`tsconfig.json ha solo "references": il passo dei tipi è ${tsc} -b --noEmit (TypeScript 5.6 o più recente) e vuole i tsconfig che genera il framework (es. nuxt prepare)`);
+      const nested = solution ? referencingProject(facts.root, tsconfig.references) : null;
+      if (nested) {
+        // -b --noEmit gives every project noEmit, and a project that another one references may not disable emit
+        // (TS6310): always red. Plain -b writes outputs and .tsbuildinfo into the tree, and -p on a project that
+        // references another needs those outputs already built. No step checks this without writing: none at all.
+        notes.push(`tsconfig.json ha solo "references" e ${q(nested)} ne ha di sue: ${tsc} -b --noEmit è sempre rosso (TS6310, un progetto referenziato non può disattivare l'emit), ${tsc} -b scrive i file compilati e i .tsbuildinfo nel repo e ${tsc} -p su un progetto con references vuole quei file già compilati. Niente passo dei tipi: una persona aggiunge a package.json uno script typecheck che controlla i tipi senza scrivere file tracciati, poi cancella il check e rilancia lo strato 3`);
+      } else {
+        steps.push({ name: 'types', argv: solution ? [tsc, '-b', '--noEmit'] : [tsc, '--noEmit'] });
+        if (solution) notes.push(`tsconfig.json ha solo "references": il passo dei tipi è ${tsc} -b --noEmit (TypeScript 5.6 o più recente) e vuole i tsconfig che genera il framework (es. nuxt prepare)`);
+      }
     } else if (facts.nodeDep('typescript')) notes.push('typescript senza tsconfig.json alla radice: passo dei tipi da aggiungere a mano');
     const testScript = facts.pkg?.scripts?.test;
     if (own.test) steps.push(step('test'));
@@ -597,7 +630,9 @@ function prettierIgnore(ctx, items) {
   const check = path.join(repo, 'scripts', 'check.mjs');
   const ownCheck = fs.existsSync(check) && !textOf(check).includes('/* @steps */');
   const machine = ['.claude/harness.json', '.claude/settings.json', ...(ownCheck ? [] : ['scripts/check.mjs'])];
-  const lines = [...new Set(items.filter((i) => i.kind === 'owned' || machine.includes(i.rel)).map((i) => i.rel).filter((rel) => /\.(?:[cm]?js|json|md|ya?ml)$/.test(rel)))]
+  // A file without extension too: Prettier parses .githooks/pre-commit as JavaScript, from its node shebang.
+  const lines = [...new Set(items.filter((i) => i.kind === 'owned' || machine.includes(i.rel)).map((i) => i.rel)
+    .filter((rel) => /\.(?:[cm]?js|json|md|ya?ml)$/.test(rel) || !path.posix.basename(rel).includes('.')))]
     .map((rel) => `/${rel}`);
   if (lines.length === 0) return null;
   // Written by the audit's write-status.mjs, not by a layer, with the same JSON.stringify, and committed after an audit.

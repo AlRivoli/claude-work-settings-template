@@ -353,14 +353,17 @@ export const GIT_REASON = 'Non si scrive dentro .git: usa i comandi git.';
 /** True when a path, as written or as resolved, has a .git component (also .GIT. and the like). */
 export const inGitFolder = (paths) => paths.some((p) => canonical(p).split('/').includes('.git'));
 
-// Files that document the variables and hold no secret.
-const ENV_READABLE = new Set(['.env.example', '.env.sample', '.env.template']);
+// Files of variables: .env, and .dev.vars, where Cloudflare's wrangler keeps local secrets (.dev.vars.<environment>).
+export const ENV_PREFIXES = ['.env', '.dev.vars'];
+// The suffixes of the files that document the variables and hold no secret (.env.example, .dev.vars.example).
+const ENV_DOCS = ['example', 'sample', 'template'];
+const ENV_READABLE = new Set(ENV_PREFIXES.flatMap((prefix) => ENV_DOCS.map((doc) => `${prefix}.${doc}`)));
 
-/** True for every `.env*` name except the three documentation files. Takes a canonical basename. */
-export const isEnvSecret = (base) => base.startsWith('.env') && !ENV_READABLE.has(base);
+/** True for every `.env*` and `.dev.vars*` name except the documentation files. Takes a canonical basename. */
+export const isEnvSecret = (base) => ENV_PREFIXES.some((prefix) => base.startsWith(prefix)) && !ENV_READABLE.has(base);
 
 /** Secret names a search glob is tested against: if a wildcard reaches one, the search can read it. */
-export const ENV_PROBES = ['.env', '.env.bak', '.env.x', '.env.local', '.env.x.local', '.env.production', '.env.development', '.envrc'];
+export const ENV_PROBES = ['.env', '.env.bak', '.env.x', '.env.local', '.env.x.local', '.env.production', '.env.development', '.envrc', '.dev.vars', '.dev.vars.x'];
 
 // The usual backup suffixes of an editor or a person: a key copy with any other suffix is not covered.
 const BACKUP = '{.bak,.old,.orig,.backup,.save,.swp,~}';
@@ -387,15 +390,18 @@ export const isKeyFile = (base) => KEY_NAMES.some((glob) => globMatch(glob, base
 export const GREP_SECRET_EXCLUDES = (() => {
   // Braces stay: ripgrep reads them as alternatives, and Grep does not split a piece with "{" on its commas.
   const letter = (c) => (/[a-z]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : c === '.' ? '[.]' : c);
-  const env = `[.]${[...'env'].map(letter).join('')}`;
-  const globs = [env, `${env}[!.]*`];
+  const globs = [];
   const carve = (prefix, rests) => {
     if (!rests.includes('')) globs.push(prefix);
     const next = [...new Set(rests.filter(Boolean).map((r) => r[0]))];
     globs.push(next.length === 0 ? `${prefix}?*` : `${prefix}[!${next.map((c) => c + c.toUpperCase()).join('')}]*`);
     for (const c of next) carve(prefix + letter(c), rests.filter((r) => r[0] === c).map((r) => r.slice(1)));
   };
-  carve(`${env}[.]`, [...ENV_READABLE].map((name) => name.slice('.env.'.length)));
+  for (const name of ENV_PREFIXES) {
+    const env = [...name].map(letter).join('');
+    globs.push(env, `${env}[!.]*`);
+    carve(`${env}[.]`, ENV_DOCS);
+  }
   for (const name of KEY_NAMES) globs.push([...name].map(letter).join(''));
   // The git folder: remote URLs with tokens, hooks, the index. The folder itself, and its content at any depth.
   const git = [...'.git'].map(letter).join('');
@@ -645,11 +651,13 @@ export const withFile = (argv, rel) => argv.map((a) => (a === FILE_PLACEHOLDER ?
 // ---------------------------------------------------------------------------------------------------------------
 // Output of the repo, as it goes back to the model: data, never instructions.
 
+// eslint-disable-next-line no-control-regex -- ESC and BEL open and close the terminal sequences stripped here
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-_]/g;
-// C0 and C1 controls except tab and newline, every format character (Unicode Cf: zero-width marks, bidi controls,
-// the word joiner, the BOM, the soft hyphen, tag characters), variation selectors and the line and paragraph
-// separators: all of them can hide or reorder text without being seen.
-const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}\u2028\u2029]/gu;
+// C0 and C1 controls (Unicode Cc) except tab and newline, every format character (Unicode Cf: zero-width marks, bidi
+// controls, the word joiner, the BOM, the soft hyphen, tag characters), variation selectors and the line and paragraph
+// separators: all of them can hide or reorder text without being seen. \p{Cc}, not hex escapes: ESLint's
+// no-control-regex reports those escapes in the repo this file is copied into.
+const CONTROL = /(?![\t\n])[\p{Cc}\p{Cf}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}\u2028\u2029]/gu;
 
 export const sanitize = (text) => String(text).replace(ANSI, '').replace(/\r\n?/g, '\n').replace(CONTROL, '');
 

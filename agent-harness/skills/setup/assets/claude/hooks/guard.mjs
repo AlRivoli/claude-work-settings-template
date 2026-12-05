@@ -42,7 +42,8 @@ function patternNamesEnv(pattern, { wildcards }) {
   }
   return alternatives.some((alt) => {
     const segments = alt.split(/[\\/]/).map(canonical);
-    if (segments.some((name) => name.startsWith('.env') && isEnvSecret(name.replace(/[*?[\]{}]+$/, '') || '.env'))) return true;
+    // The literal part before trailing wildcards: ".env*" and ".dev.vars.*" name a secret, ".env.example" does not.
+    if (segments.some((name) => isEnvSecret(name.replace(/[*?[\]{}]+$/, '')))) return true;
     const last = segments.at(-1);
     return wildcards && !/^\*+$/.test(last) && ENV_PROBES.some((name) => globMatch(last, name));
   });

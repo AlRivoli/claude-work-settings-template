@@ -30,7 +30,7 @@ otherwise they say the skill is missing and carry on.
 Requires the Claude Code CLI.
 
 ```sh
-claude plugin marketplace add AlRivoli/claude-work-settings-template#v0.2.0 --scope user
+claude plugin marketplace add AlRivoli/claude-work-settings-template#v0.2.1 --scope user
 claude plugin install globale@work-settings --scope user
 ```
 
@@ -42,11 +42,11 @@ Each script prints every command before running it and never overwrites an exist
 `~/.claude/CLAUDE.md`. Pass a GitHub source to use it instead of the local folder:
 
 ```sh
-./install.sh AlRivoli/claude-work-settings-template#v0.2.0
+./install.sh AlRivoli/claude-work-settings-template#v0.2.1
 ```
 
 ```powershell
-.\install.ps1 -Source AlRivoli/claude-work-settings-template#v0.2.0
+.\install.ps1 -Source AlRivoli/claude-work-settings-template#v0.2.1
 ```
 
 Stack plugins go in the project that uses them, from the project folder:
@@ -123,7 +123,7 @@ Resolve conflicts in favour of your own customisations, test, then merge the bra
   marketplace, which the `frontend-vue` and `nuxt` project templates enable unpinned (see
   [THIRD-PARTY.md](THIRD-PARTY.md)). `claude plugin marketplace update` does not move a pinned `sha`: a new commit needs a
   new vetting and a new release of this template.
-- This template is added by tag (`#v0.2.0`). A tag can be moved by the repository owner, so you
+- This template is added by tag (`#v0.2.1`). A tag can be moved by the repository owner, so you
   trust the owner not to. If you don't want to, fork it and add your fork, or pin a commit you
   have reviewed.
 - Hooks run with your permissions. The only hook in our plugins is `skill-install-guard` (Node.js):

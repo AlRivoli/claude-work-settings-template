@@ -487,7 +487,7 @@ test('weakening --print-diff: a ref that looks like an option is refused and wri
 test('weakening --print-diff: .env files and private keys are left out, .env.example is kept', (t) => {
   const repo = makeRepo(t);
   git(repo, 'branch', '-f', 'base-branch');
-  const secrets = { 'certs/server.key.bak': 'TOKEN_G', 'conf/.env/creds': 'TOKEN_H', '.env.local': 'TOKEN_A', 'config/.ENV.prod': 'TOKEN_B', '.envrc': 'TOKEN_C', 'certs/server.pem': 'TOKEN_D', 'id_rsa': 'TOKEN_E', 'keys/app.KEY': 'TOKEN_F' };
+  const secrets = { 'certs/server.key.bak': 'TOKEN_G', 'conf/.env/creds': 'TOKEN_H', '.env.local': 'TOKEN_A', 'workers/api/.dev.vars': 'TOKEN_I', 'config/.ENV.prod': 'TOKEN_B', '.envrc': 'TOKEN_C', 'certs/server.pem': 'TOKEN_D', 'id_rsa': 'TOKEN_E', 'keys/app.KEY': 'TOKEN_F' };
   for (const [rel, value] of Object.entries(secrets)) write(repo, rel, `${value}\n`);
   write(repo, '.env.example', 'EXAMPLE_OK\n');
   write(repo, 'src/app.ts', 'export const x = 2;\n');
@@ -882,7 +882,7 @@ test('weakening: a negation removed from an ignore file is found; removed with t
 // Ignoring a secret keeps it out of git and hides no code: blocking it would push the agent to un-ignore a .env.
 test('weakening: an ignore rule that can only match secrets (.env files, private keys) is not a finding', () => {
   const secretsOnly = ['.env', '.ENV', '.env*', '.env.*', '.env.*.local', '/.env.local', '**/.env.production', 'config/.env', '.envrc', '.env.keys  ',
-    '*.pem', '*.KEY', 'secrets/*.key', 'certs/**/*.p12', 'server.key', 'id_rsa', '/id_ed25519', '*.keystore'];
+    '*.pem', '*.KEY', 'secrets/*.key', 'certs/**/*.p12', 'server.key', 'id_rsa', '/id_ed25519', '*.keystore', '.dev.vars', '.dev.vars*', '**/.dev.vars.production'];
   for (const rule of secretsOnly) {
     for (const file of ['.gitignore', 'src/.ignore', '.rgignore']) assert.deepEqual(reasons(diff(file, [`+${rule}`])), [], `${file}: ${JSON.stringify(rule)}`);
   }

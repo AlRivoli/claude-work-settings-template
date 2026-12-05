@@ -34,7 +34,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GREP_SECRET_EXCLUDES, KEY_NAMES, OWN_SCRIPTS, PY_SHADOW_GLOBS, ROOT, STATUS_FILE, UNTRACKED, canonical, expandBraces, gitScanConfig, globMatch, isEnvSecret, isKeyFile, loadConfig, protectionRules, readDiff, runProgram, sanitize, scriptsAround, timeLeft } from './lib.mjs';
+import { ENV_PREFIXES, GREP_SECRET_EXCLUDES, KEY_NAMES, OWN_SCRIPTS, PY_SHADOW_GLOBS, ROOT, STATUS_FILE, UNTRACKED, canonical, expandBraces, gitScanConfig, globMatch, isEnvSecret, isKeyFile, loadConfig, protectionRules, readDiff, runProgram, sanitize, scriptsAround, timeLeft } from './lib.mjs';
 
 // Harness files name the very markers they look for, and prose (an audit report, the harness log) may quote them:
 // neither is scanned.
@@ -156,7 +156,7 @@ const KEY_EXTENSIONS = KEY_NAMES.filter((g) => g.startsWith('*.')).map((g) => g.
  * True for an ignore rule that can match only secrets (a .env file or a private key), or Claude Code's local
  * settings. It keeps them out of git and hides no code, and reporting it would push the agent to un-ignore a secret.
  * Judged on the last path segment, which every match ends with: a literal secret name, a wildcard after a literal
- * ".env" prefix (".env*"), or a literal key extension after the wildcards ("*.pem"). ponytail: a folder named like a
+ * ".env" or ".dev.vars" prefix (".env*"), or a literal key extension after the wildcards ("*.pem"). ponytail: a folder named like a
  * secret (".envtests/") is ignored by the same rule; moving tests there shows up as tests deleted. A negation, a
  * folder rule ("x/"), a last segment of "*" or "**", an escape, or a wildcard anywhere else is reported: it can show
  * or hide more than secrets.
@@ -170,7 +170,7 @@ function ignoresOnlySecrets(rule) {
   if (last.length > 255) return false; // longer than any file name, and canonical() is not meant for long text
   const name = last.toLowerCase();
   if (!/[*?[]/.test(last)) return isEnvSecret(canonical(last)) || isKeyFile(canonical(last));
-  return name.startsWith('.env') || KEY_EXTENSIONS.some((ext) => name.endsWith(ext));
+  return ENV_PREFIXES.some((prefix) => name.startsWith(prefix)) || KEY_EXTENSIONS.some((ext) => name.endsWith(ext));
 }
 
 const SHADOW_REASON = 'modulo Python alla radice che prende il posto di uno strumento del check';
